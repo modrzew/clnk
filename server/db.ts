@@ -3,6 +3,9 @@ import type {
   ContextUsage,
   McpServerConfig,
   ModelRef,
+  ScheduleRun,
+  ScheduleTarget,
+  ScheduleTiming,
   UserSettings,
 } from "../shared/protocol";
 
@@ -32,6 +35,8 @@ export interface ChatRow {
   sessionFile: string | null;
   archivedAt: number | null;
   context: ContextUsage | null;
+  /** The schedule that started the chat. It may have been deleted since. */
+  scheduleId: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -48,6 +53,7 @@ interface RawChatRow {
   context_tokens: number | null;
   /** Null when the context usage is unknown altogether. */
   context_window: number | null;
+  schedule_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -85,6 +91,47 @@ interface RawMcpServerRow {
   user_id: string;
   name: string;
   config: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ScheduleRow {
+  id: string;
+  userId: string;
+  name: string;
+  message: string;
+  timing: ScheduleTiming;
+  target: ScheduleTarget;
+  paused: boolean;
+  /** When it's due next, paused or not. Null when it won't run again. */
+  nextRunAt: number | null;
+  lastRun: ScheduleRun | null;
+  /** The chat in which Pi made it. Null when the user made it. */
+  createdInChatId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface RawScheduleRow {
+  id: string;
+  user_id: string;
+  name: string;
+  message: string;
+  run_at: number | null;
+  cron: string | null;
+  time_zone: string | null;
+  chat_id: string | null;
+  project_id: string | null;
+  model_provider: string | null;
+  model_id: string | null;
+  paused: number;
+  next_run_at: number | null;
+  last_scheduled_for: number | null;
+  last_ran_at: number | null;
+  last_outcome: ScheduleRun["outcome"] | null;
+  last_chat_id: string | null;
+  last_detail: string | null;
+  created_in_chat_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -144,6 +191,35 @@ const MIGRATIONS = [
     PRIMARY KEY (owner, key)
   );`,
   `ALTER TABLE users ADD COLUMN settings TEXT NOT NULL DEFAULT '{}';`,
+  // A schedule has run_at, or cron and time_zone. It sends to chat_id, or to a new chat with the model,
+  // in project_id if set.
+  `CREATE TABLE schedules (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    message TEXT NOT NULL,
+    run_at INTEGER,
+    cron TEXT,
+    time_zone TEXT,
+    chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+    project_id TEXT REFERENCES projects(id),
+    model_provider TEXT,
+    model_id TEXT,
+    paused INTEGER NOT NULL DEFAULT 0,
+    next_run_at INTEGER,
+    last_scheduled_for INTEGER,
+    last_ran_at INTEGER,
+    last_outcome TEXT,
+    last_chat_id TEXT,
+    last_detail TEXT,
+    created_in_chat_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX schedules_user ON schedules (user_id);
+  CREATE INDEX schedules_due ON schedules (next_run_at) WHERE paused = 0;
+  -- Kept when the schedule is deleted, as a record of where the chat came from.
+  ALTER TABLE chats ADD COLUMN schedule_id TEXT;`,
 ];
 
 export class Db {
@@ -262,8 +338,8 @@ export class Db {
     this.db
       .query(
         `INSERT INTO chats (id, user_id, project_id, title, model_provider, model_id, session_file,
-           archived_at, context_tokens, context_window, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           archived_at, context_tokens, context_window, schedule_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         chat.id,
@@ -276,6 +352,7 @@ export class Db {
         chat.archivedAt,
         chat.context?.tokens ?? null,
         chat.context?.contextWindow ?? null,
+        chat.scheduleId,
         chat.createdAt,
         chat.updatedAt,
       );
@@ -447,9 +524,175 @@ export class Db {
     );
   }
 
+  /** The user's schedules, soonest first. Those that won't run again come last. */
+  listSchedules(userId: string): ScheduleRow[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM schedules WHERE user_id = ?
+         ORDER BY next_run_at IS NULL, next_run_at, created_at`,
+      )
+      .all(userId) as RawScheduleRow[];
+    return rows.map(toScheduleRow);
+  }
+
+  getSchedule(userId: string, scheduleId: string): ScheduleRow | null {
+    const row = this.db
+      .query("SELECT * FROM schedules WHERE id = ? AND user_id = ?")
+      .get(scheduleId, userId) as RawScheduleRow | null;
+    return row ? toScheduleRow(row) : null;
+  }
+
+  getScheduleById(scheduleId: string): ScheduleRow | null {
+    const row = this.db
+      .query("SELECT * FROM schedules WHERE id = ?")
+      .get(scheduleId) as RawScheduleRow | null;
+    return row ? toScheduleRow(row) : null;
+  }
+
+  /** Schedules that aren't paused and are due by `now`, most overdue first. */
+  dueSchedules(now: number): ScheduleRow[] {
+    const rows = this.db
+      .query(
+        "SELECT * FROM schedules WHERE paused = 0 AND next_run_at <= ? ORDER BY next_run_at",
+      )
+      .all(now) as RawScheduleRow[];
+    return rows.map(toScheduleRow);
+  }
+
+  /** When the next schedule that isn't paused is due, or null if none is. */
+  nextScheduleRun(): number | null {
+    const { next } = this.db
+      .query(
+        "SELECT MIN(next_run_at) AS next FROM schedules WHERE paused = 0 AND next_run_at IS NOT NULL",
+      )
+      .get() as { next: number | null };
+    return next;
+  }
+
+  insertSchedule(schedule: ScheduleRow) {
+    this.db
+      .query(
+        `INSERT INTO schedules (id, user_id, name, message, run_at, cron, time_zone, chat_id, project_id,
+           model_provider, model_id, paused, next_run_at, last_scheduled_for, last_ran_at, last_outcome,
+           last_chat_id, last_detail, created_in_chat_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        schedule.id,
+        schedule.userId,
+        ...scheduleValues(schedule),
+        schedule.createdInChatId,
+        schedule.createdAt,
+        schedule.updatedAt,
+      );
+  }
+
+  /** Writes the schedule's mutable fields. */
+  updateSchedule(schedule: ScheduleRow) {
+    this.db
+      .query(
+        `UPDATE schedules SET name = ?, message = ?, run_at = ?, cron = ?, time_zone = ?, chat_id = ?,
+           project_id = ?, model_provider = ?, model_id = ?, paused = ?, next_run_at = ?,
+           last_scheduled_for = ?, last_ran_at = ?, last_outcome = ?, last_chat_id = ?, last_detail = ?,
+           updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(...scheduleValues(schedule), schedule.updatedAt, schedule.id);
+  }
+
+  setScheduleNextRun(scheduleId: string, nextRunAt: number | null) {
+    this.db
+      .query("UPDATE schedules SET next_run_at = ? WHERE id = ?")
+      .run(nextRunAt, scheduleId);
+  }
+
+  setScheduleLastRun(scheduleId: string, run: ScheduleRun) {
+    this.db
+      .query(
+        `UPDATE schedules SET last_scheduled_for = ?, last_ran_at = ?, last_outcome = ?, last_chat_id = ?,
+           last_detail = ?
+         WHERE id = ?`,
+      )
+      .run(
+        run.scheduledFor,
+        run.ranAt,
+        run.outcome,
+        run.chatId,
+        run.detail,
+        scheduleId,
+      );
+  }
+
+  /** Chats it started keep going without it. */
+  deleteSchedule(scheduleId: string) {
+    this.db.query("DELETE FROM schedules WHERE id = ?").run(scheduleId);
+  }
+
   close() {
     this.db.close();
   }
+}
+
+/** The columns of a schedule from `name` to `last_detail`, in table order. */
+function scheduleValues(schedule: ScheduleRow) {
+  const { timing, target, lastRun } = schedule;
+  return [
+    schedule.name,
+    schedule.message,
+    timing.kind === "once" ? timing.at : null,
+    timing.kind === "cron" ? timing.cron : null,
+    timing.kind === "cron" ? timing.timeZone : null,
+    target.kind === "chat" ? target.chatId : null,
+    target.kind === "new_chat" ? target.projectId : null,
+    target.kind === "new_chat" ? target.model.provider : null,
+    target.kind === "new_chat" ? target.model.id : null,
+    schedule.paused ? 1 : 0,
+    schedule.nextRunAt,
+    lastRun?.scheduledFor ?? null,
+    lastRun?.ranAt ?? null,
+    lastRun?.outcome ?? null,
+    lastRun?.chatId ?? null,
+    lastRun?.detail ?? null,
+  ] as const;
+}
+
+function toScheduleRow(row: RawScheduleRow): ScheduleRow {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    message: row.message,
+    timing:
+      row.cron !== null
+        ? { kind: "cron", cron: row.cron, timeZone: row.time_zone ?? "UTC" }
+        : { kind: "once", at: row.run_at ?? 0 },
+    target:
+      row.chat_id !== null
+        ? { kind: "chat", chatId: row.chat_id }
+        : {
+            kind: "new_chat",
+            projectId: row.project_id,
+            model: {
+              provider: row.model_provider ?? "",
+              id: row.model_id ?? "",
+            },
+          },
+    paused: row.paused !== 0,
+    nextRunAt: row.next_run_at,
+    lastRun:
+      row.last_ran_at === null
+        ? null
+        : {
+            scheduledFor: row.last_scheduled_for ?? row.last_ran_at,
+            ranAt: row.last_ran_at,
+            outcome: row.last_outcome ?? "failed",
+            chatId: row.last_chat_id,
+            detail: row.last_detail,
+          },
+    createdInChatId: row.created_in_chat_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 function toUserRow(row: RawUserRow): UserRow {
@@ -474,6 +717,7 @@ function toChatRow(row: RawChatRow): ChatRow {
       row.context_window === null
         ? null
         : { tokens: row.context_tokens, contextWindow: row.context_window },
+    scheduleId: row.schedule_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

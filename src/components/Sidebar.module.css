@@ -271,3 +271,10 @@
     transition: none;
   }
 }
+
+/* Marks chats a schedule started. */
+.scheduled {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}

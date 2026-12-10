@@ -3,6 +3,7 @@ import type {
   ChatSummary,
   ModelsResponse,
   ProjectSummary,
+  ScheduleSummary,
   ServerMessage,
   UserInfo,
 } from "../../shared/protocol";
@@ -78,6 +79,44 @@ export function useProjects(client: BackendClient): ProjectSummary[] | null {
     [client],
   );
   return projects;
+}
+
+/** All schedules of the user, soonest first. Null until the first connection. */
+export function useSchedules(client: BackendClient): ScheduleSummary[] | null {
+  const [schedules, setSchedules] = useState<ScheduleSummary[] | null>(null);
+  useEffect(
+    () =>
+      client.onMessage((msg) => {
+        if (msg.type === "schedules")
+          setSchedules(sortSchedules(msg.schedules));
+        if (msg.type === "schedule_updated") {
+          const schedule = msg.schedule;
+          setSchedules(
+            (prev) =>
+              prev &&
+              sortSchedules([
+                schedule,
+                ...prev.filter((s) => s.id !== schedule.id),
+              ]),
+          );
+        }
+        if (msg.type === "schedule_deleted")
+          setSchedules(
+            (prev) => prev && prev.filter((s) => s.id !== msg.scheduleId),
+          );
+      }),
+    [client],
+  );
+  return schedules;
+}
+
+/** Soonest first, then those that won't run, as the backend sorts them. */
+function sortSchedules(schedules: ScheduleSummary[]) {
+  const next = (schedule: ScheduleSummary) =>
+    schedule.nextRuns[0] ?? Number.POSITIVE_INFINITY;
+  return [...schedules].sort(
+    (a, b) => next(a) - next(b) || a.createdAt - b.createdAt,
+  );
 }
 
 export interface Models {

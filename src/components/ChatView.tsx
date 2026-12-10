@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { LuArchive, LuArchiveRestore } from "react-icons/lu";
+import { LuArchive, LuArchiveRestore, LuCalendarClock } from "react-icons/lu";
 import type {
   ChatSummary,
   ModelInfo,
@@ -13,9 +13,11 @@ import { ChatBackground } from "./ChatBackground";
 import styles from "./ChatView.module.css";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./ContextMeter";
+import { Dialog } from "./Dialog";
 import { ErrorMessage } from "./ErrorMessage";
 import { Header } from "./Header";
 import { ModelLabel, ModelSelect } from "./ModelSelect";
+import { Schedules, type SchedulesProps } from "./Schedules";
 import { Spinner } from "./Spinner";
 import { Transcript } from "./Transcript";
 
@@ -28,6 +30,8 @@ interface ChatViewProps {
   project: ProjectSummary | undefined;
   chatsLoaded: boolean;
   models: ModelInfo[];
+  /** What the chat's schedules need. */
+  schedules: Omit<SchedulesProps, "client" | "chatId">;
   onMenu: () => void;
 }
 
@@ -38,10 +42,18 @@ export function ChatView({
   project,
   chatsLoaded,
   models,
+  schedules,
   onMenu,
 }: ChatViewProps) {
   const transcript = useTranscript(client, chatId);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const scheduled = schedules.schedules?.some(
+    (schedule) =>
+      schedule.target.kind === "chat" &&
+      schedule.target.chatId === chatId &&
+      schedule.nextRuns.length > 0,
+  );
   const chatRef = useRef<HTMLDivElement>(null);
   const running = chat?.status === "running";
   const archived = chat?.archived ?? false;
@@ -98,6 +110,18 @@ export function ChatView({
       >
         {chat && (
           <IconButton
+            aria-label={scheduled ? "Schedules, some coming up" : "Schedules"}
+            title={scheduled ? "Schedules, some coming up" : "Schedules"}
+            onClick={() => setSchedulesOpen(true)}
+          >
+            <span className={styles.scheduleIcon}>
+              <LuCalendarClock size={16} aria-hidden />
+              {scheduled && <span className={styles.scheduleDot} />}
+            </span>
+          </IconButton>
+        )}
+        {chat && (
+          <IconButton
             aria-label={archived ? "Unarchive chat" : "Archive chat"}
             title={archived ? "Unarchive chat" : "Archive chat"}
             onClick={() => setArchived(!archived)}
@@ -110,6 +134,18 @@ export function ChatView({
           </IconButton>
         )}
       </Header>
+      <Dialog
+        open={schedulesOpen}
+        onClose={() => setSchedulesOpen(false)}
+        title="Schedules for this chat"
+        closeButton
+      >
+        <div className={styles.schedules}>
+          {schedulesOpen && (
+            <Schedules client={client} chatId={chatId} {...schedules} />
+          )}
+        </div>
+      </Dialog>
       <ChatBackground>
         {transcript.loaded ? (
           <Transcript
