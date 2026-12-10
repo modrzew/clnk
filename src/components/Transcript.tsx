@@ -8,7 +8,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { LuCheck, LuCopy, LuPaperclip, LuPencil, LuX } from "react-icons/lu";
+import {
+  LuCalendarClock,
+  LuCheck,
+  LuCopy,
+  LuPaperclip,
+  LuPencil,
+  LuX,
+} from "react-icons/lu";
 import type {
   AssistantMessage,
   ChatMessage,
@@ -250,6 +257,12 @@ function UserMessageView({
     <div className={styles.msgUser}>
       {/* Focusable so that tapping it shows its footer on touch screens. */}
       <div className={styles.userContent} tabIndex={-1}>
+        {message.scheduled && (
+          <span className={styles.scheduled} title="Sent by a schedule">
+            <LuCalendarClock size={13} aria-hidden />
+            {message.scheduled.name}
+          </span>
+        )}
         {images.length > 0 && <ImageList images={images} />}
         {files.length > 0 && <FileList files={files} href={attachmentUrl} />}
         {text.trim() && <div className={styles.bubble}>{text}</div>}

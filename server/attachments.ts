@@ -4,6 +4,7 @@ import { extname, join } from "node:path";
 import type {
   Attachment,
   ImageContent,
+  ScheduledNote,
   TextContent,
   UserMessage,
 } from "../shared/protocol";
@@ -30,6 +31,12 @@ const NOTE_END = "</attachments>";
 const NOTE = new RegExp(
   `(?:^|\\n\\n)(${NOTE_START}\\n(?:<file [^\\n]*/>\\n)*${NOTE_END})(?:\\n\\n\\[Image[^\\n]*\\](?:\\n\\[Image[^\\n]*\\])*)?$`,
 );
+
+/**
+ * Marks a message a schedule sent, at the very end of its text, after any attachment block. Taken out
+ * for clients like the attachment block.
+ */
+const SCHEDULED = /(?:^|\n\n)(<scheduled [^\n]*\/>)$/;
 
 export interface SavedAttachments {
   attachments: Attachment[];
@@ -110,12 +117,66 @@ export function withNote(text: string, note: string | null): string {
   return text.trim() ? `${text}\n\n${note}` : note;
 }
 
-/** Splits the text Pi got for a message into what the user wrote and the attachment block. */
-export function splitUserText(text: string): {
+export interface SplitUserText {
+  /** What the user wrote. */
   text: string;
+  /** The attachment block and the schedule's mark, as `withNote` adds them back. Null without either. */
   note: string | null;
   attachments: Attachment[];
-} {
+  scheduled: ScheduledNote | null;
+}
+
+/**
+ * Splits the text Pi got for a message into what the user wrote, the attachment block, and the mark of
+ * the schedule that sent it.
+ */
+export function splitUserText(text: string): SplitUserText {
+  const mark = SCHEDULED.exec(text);
+  const scheduled = mark ? parseScheduled(mark[1]) : null;
+  const rest = mark && scheduled ? text.slice(0, mark.index) : text;
+  const split = splitAttachments(rest);
+  const notes = [split.note, scheduled && mark?.[1]].filter(Boolean);
+  return {
+    ...split,
+    note: notes.length ? notes.join("\n\n") : null,
+    scheduled,
+  };
+}
+
+/**
+ * Adds the mark of the schedule sending a message to its text, with when it was due, and when it was sent
+ * if that was much later.
+ */
+export function withScheduled(
+  text: string,
+  { scheduleId, name }: ScheduledNote,
+  times: { due: string; sent?: string },
+): string {
+  const sent = times.sent ? ` sent="${escape(times.sent)}"` : "";
+  return withNote(
+    text,
+    `<scheduled id="${escape(scheduleId)}" name="${escape(name)}" due="${escape(times.due)}"${sent} />`,
+  );
+}
+
+function parseScheduled(mark: string): ScheduledNote | null {
+  const attrs = attributes(mark);
+  if (!attrs.id || attrs.name === undefined) return null;
+  return { scheduleId: attrs.id, name: attrs.name };
+}
+
+function attributes(tag: string): Record<string, string> {
+  return Object.fromEntries(
+    [...tag.matchAll(/ (\w+)="([^"]*)"/g)].map(([, key, value]) => [
+      key,
+      unescape(value),
+    ]),
+  );
+}
+
+function splitAttachments(
+  text: string,
+): Pick<SplitUserText, "text" | "note" | "attachments"> {
   const match = NOTE.exec(text);
   if (!match) return { text, note: null, attachments: [] };
   const note = match[1];
@@ -123,12 +184,7 @@ export function splitUserText(text: string): {
     .split("\n")
     .slice(1, -1)
     .flatMap((line) => {
-      const attrs = Object.fromEntries(
-        [...line.matchAll(/ (\w+)="([^"]*)"/g)].map(([, key, value]) => [
-          key,
-          unescape(value),
-        ]),
-      );
+      const attrs = attributes(line);
       const prefix = `${ATTACHMENTS_DIR}/`;
       if (!attrs.path?.startsWith(prefix)) return [];
       return [
@@ -151,7 +207,7 @@ export function toUserMessage(message: UserMessage): UserMessage {
       : message.content;
   const index = content.findIndex((part) => part.type === "text");
   if (index < 0) return message;
-  const { text, note, attachments } = splitUserText(
+  const { text, note, attachments, scheduled } = splitUserText(
     (content[index] as TextContent).text,
   );
   if (!note) return message;
@@ -160,11 +216,14 @@ export function toUserMessage(message: UserMessage): UserMessage {
   return {
     ...message,
     content: content.with(index, { type: "text", text }),
-    // Pi leaves out images it can't read. Then it's not clear which are in the message, so all are files.
-    attachments:
-      images < inline
-        ? attachments.map((attachment) => ({ ...attachment, inline: false }))
-        : attachments,
+    ...(attachments.length && {
+      // Pi leaves out images it can't read. Then it's not clear which are in the message, so all are files.
+      attachments:
+        images < inline
+          ? attachments.map((attachment) => ({ ...attachment, inline: false }))
+          : attachments,
+    }),
+    ...(scheduled && { scheduled }),
   };
 }
 

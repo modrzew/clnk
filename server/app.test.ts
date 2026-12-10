@@ -27,6 +27,7 @@ import type {
   McpServerInfo,
   ModelRef,
   ProjectSummary,
+  ScheduleSummary,
   ServerMessage,
 } from "../shared/protocol";
 import {
@@ -102,6 +103,8 @@ async function setup(
     mcp?: McpHost;
     idleTimeoutMs?: number;
     retry?: RetryPolicy;
+    /** Pi's replies from the start, for runs schedules start as soon as the server does. */
+    responses?: Parameters<FauxProviderHandle["setResponses"]>[0];
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "clnk-test-"));
@@ -111,6 +114,7 @@ async function setup(
     options.tokensPerSecond,
     options.retry,
   );
+  if (options.responses) faux.setResponses(options.responses);
   host.mcp = options.mcp ?? null;
   // Committing to a database on disk syncs it, which takes ~10ms a time on some filesystems.
   const db = options.restartOf
@@ -1830,6 +1834,7 @@ describe("accounts", () => {
       "settings",
       "projects",
       "chats",
+      "schedules",
       "error",
     ]);
   });
@@ -1843,13 +1848,14 @@ describe("settings", () => {
     const { api, connect } = await setup();
     const client = await connect();
     await client.waitFor(() =>
-      client.received.some((msg) => msg.type === "chats"),
+      client.received.some((msg) => msg.type === "schedules"),
     );
     expect(client.received.map((msg) => msg.type)).toEqual([
       "user",
       "settings",
       "projects",
       "chats",
+      "schedules",
     ]);
     expect(settingsOf(client)).toEqual({});
 
@@ -2174,5 +2180,446 @@ describe("MCP servers", () => {
       ["tracker", false],
       ["mail", true],
     ]);
+  });
+});
+
+describe("schedules", () => {
+  /** The client's schedules, as the messages it got have them. */
+  const schedulesOf = (client: TestClient) => {
+    const schedules = new Map<string, ScheduleSummary>();
+    for (const msg of client.received) {
+      if (msg.type === "schedules") {
+        schedules.clear();
+        for (const schedule of msg.schedules)
+          schedules.set(schedule.id, schedule);
+      }
+      if (msg.type === "schedule_updated")
+        schedules.set(msg.schedule.id, msg.schedule);
+      if (msg.type === "schedule_deleted") schedules.delete(msg.scheduleId);
+    }
+    return schedules;
+  };
+  const del = (): RequestInit => ({ method: "DELETE" });
+
+  test("a one-off schedule sends its message into a chat, marked as the schedule's, and is then done", async () => {
+    const context = await setup();
+    const { api, faux, connect } = context;
+    faux.setResponses([fauxAssistantMessage("Hello!")]);
+    const { client, chatId } = await startChat(context);
+
+    let seen = "";
+    faux.setResponses([
+      (llm) => {
+        seen = JSON.stringify(llm.messages.at(-1));
+        return fauxAssistantMessage("Stretched.");
+      },
+    ]);
+    const at = Date.now() + 200;
+    const created = await api(
+      "/api/schedules",
+      post({
+        name: "Nudge",
+        message: "Remind me to stretch",
+        timing: { kind: "once", at },
+        target: { kind: "chat", chatId },
+      }),
+    );
+    expect(created.status).toBe(201);
+    const schedule = created.body.schedule as ScheduleSummary;
+    expect(schedule).toMatchObject({
+      name: "Nudge",
+      message: "Remind me to stretch",
+      timing: { kind: "once", at },
+      target: { kind: "chat", chatId },
+      paused: false,
+      nextRuns: [at],
+      lastRun: null,
+      createdInChatId: null,
+    });
+    await client.waitFor(() => schedulesOf(client).has(schedule.id));
+
+    await waitForReply(client, chatId, "Stretched.");
+    const scheduled = {
+      role: "user",
+      content: [{ type: "text", text: "Remind me to stretch" }],
+      scheduled: { scheduleId: schedule.id, name: "Nudge" },
+    };
+    expect(client.transcript(chatId).messages.at(-2)).toMatchObject(scheduled);
+    expect(seen).toContain(
+      `<scheduled id=\\"${schedule.id}\\" name=\\"Nudge\\"`,
+    );
+    expect(seen).not.toContain(" sent=");
+
+    // Done once sent.
+    await client.waitFor(() => !schedulesOf(client).has(schedule.id));
+    expect((await api("/api/schedules")).body.schedules).toEqual([]);
+
+    // The mark is kept in the transcript.
+    const later = await connect();
+    later.send({ type: "subscribe", chatId });
+    await later.waitFor(() => later.transcript(chatId).loaded);
+    expect(later.transcript(chatId).messages.at(-2)).toMatchObject(scheduled);
+  });
+
+  test("a recurring schedule starts a new chat each time, and a run missed while the server was down happens once", async () => {
+    const first = await setup();
+    const projectId = await createProject(first.api, "News");
+    const { body } = await first.api(
+      "/api/schedules",
+      post({
+        name: "Digest",
+        message: "Summarise the news",
+        timing: { kind: "cron", cron: "0 9 * * *", timeZone: "Europe/Warsaw" },
+        target: { kind: "new_chat", projectId, model: MODEL },
+      }),
+    );
+    const schedule = body.schedule as ScheduleSummary;
+    expect(schedule.nextRuns).toHaveLength(3);
+    for (const run of schedule.nextRuns) {
+      expect(run).toBeGreaterThan(Date.now());
+      expect(
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Europe/Warsaw",
+          timeStyle: "short",
+        }).format(run),
+      ).toBe("09:00");
+    }
+    await first.stop();
+
+    // Due two days ago, and missed since.
+    const due = Date.now() - 2 * 86_400_000;
+    first.db!.setScheduleNextRun(schedule.id, due);
+    let seen = "";
+    const second = await setup({
+      restartOf: first,
+      responses: [
+        (llm) => {
+          seen = JSON.stringify(llm.messages.at(-1));
+          return fauxAssistantMessage("Here's the news.");
+        },
+      ],
+    });
+    const client = await second.connect();
+    const started = () =>
+      [...client.chats.values()].filter(
+        (chat) => chat.scheduleId === schedule.id,
+      );
+    await client.waitFor(() => started().length > 0);
+    const [chat] = started();
+    expect(chat.projectId).toBe(projectId);
+    expect(chat.title).toMatch(/^Digest · \w{3}, \w{3} \d{1,2}$/);
+    client.send({ type: "subscribe", chatId: chat.id });
+    await waitForReply(client, chat.id, "Here's the news.");
+    // Pi is told it's late.
+    expect(seen).toContain(" sent=");
+
+    await client.waitFor(
+      () => schedulesOf(client).get(schedule.id)?.lastRun?.outcome === "sent",
+    );
+    const after = schedulesOf(client).get(schedule.id)!;
+    expect(after.lastRun).toMatchObject({
+      scheduledFor: due,
+      outcome: "sent",
+      chatId: chat.id,
+      detail: null,
+    });
+    expect(after.nextRuns[0]).toBeGreaterThan(Date.now());
+    await Bun.sleep(50);
+    expect(started()).toHaveLength(1);
+
+    // Chats it started stay when it's deleted.
+    expect(
+      (await second.api(`/api/schedules/${schedule.id}`, del())).status,
+    ).toBe(200);
+    const chats = (await second.api("/api/chats")).body.chats as ChatSummary[];
+    expect(chats.find((c) => c.id === chat.id)?.scheduleId).toBe(schedule.id);
+  });
+
+  test("a scheduled message waits for the run in progress, and doesn't pile up", async () => {
+    const context = await setup({ tokensPerSecond: 400 });
+    const { api, faux } = context;
+    faux.setResponses([fauxAssistantMessage("Hello!")]);
+    const { client, chatId } = await startChat(context);
+    const { body } = await api(
+      "/api/schedules",
+      post({
+        message: "Check the build",
+        timing: { kind: "cron", cron: "0 * * * *", timeZone: "UTC" },
+        target: { kind: "chat", chatId },
+      }),
+    );
+    const scheduleId = body.schedule.id as string;
+    // Named after the message.
+    expect(body.schedule.name).toBe("Check the build");
+
+    faux.setResponses([
+      fauxAssistantMessage(SLOW_REPLY),
+      fauxAssistantMessage("Checked."),
+    ]);
+    await api(`/api/chats/${chatId}/messages`, post({ message: "Write" }));
+    await client.waitFor(() => client.transcript(chatId).streaming !== null);
+    const first = await api(`/api/schedules/${scheduleId}/run`, post({}));
+    expect(first.body.run).toMatchObject({ outcome: "sent", chatId });
+    await client.waitFor(() => client.transcript(chatId).queued.length === 1);
+    expect(client.transcript(chatId).queued).toEqual(["Check the build"]);
+    const second = await api(`/api/schedules/${scheduleId}/run`, post({}));
+    expect(second.body.run).toMatchObject({
+      outcome: "skipped",
+      chatId: null,
+      detail: "Its last message is still waiting for Pi",
+    });
+
+    await waitForReply(client, chatId, "Checked.");
+    expect(texts(client.transcript(chatId)).slice(-4)).toEqual([
+      "Write",
+      SLOW_REPLY,
+      "Check the build",
+      "Checked.",
+    ]);
+    // Running it now doesn't change when it's due.
+    const [schedule] = (await api("/api/schedules")).body
+      .schedules as ScheduleSummary[];
+    expect(schedule.nextRuns).toEqual(body.schedule.nextRuns);
+    expect(schedule.lastRun?.outcome).toBe("skipped");
+  });
+
+  test("pausing stops a schedule until it's resumed", async () => {
+    const context = await setup();
+    const { api, faux } = context;
+    faux.setResponses([fauxAssistantMessage("Hello!")]);
+    const { client, chatId } = await startChat(context);
+    const target = { kind: "chat", chatId };
+
+    const cron = await api(
+      "/api/schedules",
+      post({
+        message: "Hourly",
+        timing: { kind: "cron", cron: "0 * * * *", timeZone: "UTC" },
+        target,
+        paused: true,
+      }),
+    );
+    expect(cron.body.schedule).toMatchObject({ paused: true, nextRuns: [] });
+    const resumed = await api(
+      `/api/schedules/${cron.body.schedule.id}`,
+      patch({ paused: false }),
+    );
+    expect(resumed.body.schedule.nextRuns).toHaveLength(3);
+    expect(resumed.body.schedule.nextRuns[0]).toBeGreaterThan(Date.now());
+
+    const once = await api(
+      "/api/schedules",
+      post({
+        message: "Once",
+        timing: { kind: "once", at: Date.now() + 100 },
+        target,
+      }),
+    );
+    const id = once.body.schedule.id as string;
+    await api(`/api/schedules/${id}`, patch({ paused: true }));
+    await Bun.sleep(250);
+    expect(client.transcript(chatId).messages).toHaveLength(2);
+    // Its time has passed.
+    const late = await api(`/api/schedules/${id}`, patch({ paused: false }));
+    expect(late.status).toBe(400);
+    faux.setResponses([fauxAssistantMessage("Done.")]);
+    const moved = await api(
+      `/api/schedules/${id}`,
+      patch({ paused: false, timing: { kind: "once", at: Date.now() + 100 } }),
+    );
+    expect(moved.status).toBe(200);
+    await waitForReply(client, chatId, "Done.");
+    await client.waitFor(() => !schedulesOf(client).has(id));
+  });
+
+  test("validates schedules, skips archived chats, and keeps schedules to their owner", async () => {
+    const context = await setup();
+    const { api, faux, otherUser } = context;
+    faux.setResponses([fauxAssistantMessage("Hello!")]);
+    const { chatId } = await startChat(context);
+    const projectId = await createProject(api, "Old");
+    await api(`/api/projects/${projectId}`, patch({ archived: true }));
+    const valid = {
+      message: "Hi",
+      timing: { kind: "once", at: Date.now() + 60_000 },
+      target: { kind: "chat", chatId },
+    };
+    const cron = (cron: string, timeZone = "UTC") => ({
+      ...valid,
+      timing: { kind: "cron", cron, timeZone },
+    });
+    const newChat = (projectId: string | null, model = MODEL) => ({
+      ...valid,
+      target: { kind: "new_chat", projectId, model },
+    });
+    for (const [body, status] of [
+      [{ ...valid, message: 3 }, 400],
+      [{ ...valid, message: " \n" }, 400],
+      [{ timing: valid.timing, target: valid.target }, 400],
+      [{ message: "Hi", target: valid.target }, 400],
+      [{ ...valid, timing: { kind: "once", at: Date.now() - 1000 } }, 400],
+      [{ ...valid, timing: { kind: "weekly" } }, 400],
+      [cron("nope"), 400],
+      [cron("0 0 30 2 *"), 400],
+      [cron("0 9 * * *", "Mars/Olympus"), 400],
+      [{ ...valid, target: { kind: "chat", chatId: "nope" } }, 404],
+      [{ ...valid, target: { kind: "elsewhere" } }, 400],
+      [newChat(null, { provider: "faux", id: "nope" }), 400],
+      [newChat("nope"), 404],
+      [newChat(projectId), 409],
+    ] as const)
+      expect((await api("/api/schedules", post(body))).status).toBe(status);
+    // People can schedule more often than Pi.
+    expect((await api("/api/schedules", post(cron("* * * * *")))).status).toBe(
+      201,
+    );
+
+    const { body } = await api("/api/schedules", post(valid));
+    const id = body.schedule.id as string;
+    const bob = await otherUser("bob");
+    expect((await bob.api("/api/schedules")).body.schedules).toEqual([]);
+    expect(
+      (await bob.api(`/api/schedules/${id}`, patch({ paused: true }))).status,
+    ).toBe(404);
+    expect((await bob.api(`/api/schedules/${id}`, del())).status).toBe(404);
+    expect((await bob.api(`/api/schedules/${id}/run`, post({}))).status).toBe(
+      404,
+    );
+    expect((await bob.api("/api/schedules", post(valid))).status).toBe(404);
+
+    // Runs skip archived chats, and a one-off schedule that didn't send its message stays.
+    await api(`/api/chats/${chatId}`, patch({ archived: true }));
+    const run = await api(`/api/schedules/${id}/run`, post({}));
+    expect(run.body.run).toMatchObject({
+      outcome: "skipped",
+      chatId: null,
+      detail: "Unarchive the chat to continue it",
+    });
+    const schedules = (await api("/api/schedules")).body
+      .schedules as ScheduleSummary[];
+    expect(schedules.find((s) => s.id === id)?.lastRun?.outcome).toBe(
+      "skipped",
+    );
+    expect((await api("/api/schedules", post(valid))).status).toBe(409);
+    expect((await api(`/api/schedules/${id}`, del())).status).toBe(200);
+    expect((await api(`/api/schedules/${id}`, del())).status).toBe(404);
+
+    // And projects that were archived since.
+    const current = await createProject(api, "Current");
+    const inProject = await api("/api/schedules", post(newChat(current)));
+    await api(`/api/projects/${current}`, patch({ archived: true }));
+    const skipped = await api(
+      `/api/schedules/${inProject.body.schedule.id}/run`,
+      post({}),
+    );
+    expect(skipped.body.run).toMatchObject({
+      outcome: "skipped",
+      detail: "Unarchive the project to start chats in it",
+    });
+  });
+
+  test("Pi schedules messages, and sees and changes all of the user's schedules", async () => {
+    const context = await setup();
+    const { api, faux, db, userId } = context;
+    await api("/api/settings", patch({ timeZone: "Europe/Warsaw" }));
+    faux.setResponses([fauxAssistantMessage("Hello!")]);
+    const { client, chatId } = await startChat(context);
+    const mine = await api(
+      "/api/schedules",
+      post({
+        name: "Weekly review",
+        message: "Review my week",
+        timing: { kind: "cron", cron: "0 18 * * 5", timeZone: "UTC" },
+        target: { kind: "new_chat", projectId: null, model: MODEL },
+      }),
+    );
+    const mineId = mine.body.schedule.id as string;
+
+    const year = new Date().getUTCFullYear() + 1;
+    let system = "";
+    const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+      fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+    faux.setResponses([
+      (llm) => {
+        system = systemText(llm);
+        return call("schedule_message", {
+          name: "Oven",
+          message: "Check the oven",
+          in_minutes: 30,
+        });
+      },
+      call("schedule_message", {
+        message: "Too often",
+        cron: "*/30 * * * *",
+      }),
+      call("schedule_message", {
+        name: "Digest",
+        message: "Summarise the news",
+        cron: "0 9 * * 1-5",
+        target: "new_chat",
+      }),
+      call("schedule_message", {
+        name: "Party",
+        message: "Plan the party",
+        at: `${year}-07-01T12:00`,
+      }),
+      call("list_schedules", {}),
+      call("update_schedule", { id: mineId, paused: true }),
+      () =>
+        call("delete_schedule", {
+          id: db!.listSchedules(userId).find((s) => s.name === "Oven")!.id,
+        }),
+      fauxAssistantMessage("All set."),
+    ]);
+    await api(
+      `/api/chats/${chatId}/messages`,
+      post({ message: "Set up my schedules" }),
+    );
+    await waitForReply(client, chatId, "All set.");
+
+    expect(system).toContain("schedule_message");
+    expect(system).toContain("<scheduled");
+    const results = toolResults(client, chatId);
+    expect(results.map(([name, failed]) => [name, failed])).toEqual([
+      ["schedule_message", false],
+      ["schedule_message", true],
+      ["schedule_message", false],
+      ["schedule_message", false],
+      ["list_schedules", false],
+      ["update_schedule", false],
+      ["delete_schedule", false],
+    ]);
+    expect(results[0][2]).toContain("in this chat");
+    expect(results[1][2]).toContain("more often than once an hour");
+    const listed = results[4][2] as string;
+    expect(listed).toContain("Now: ");
+    expect(listed).toContain("Europe/Warsaw");
+    expect(listed).toContain("name: Weekly review");
+    expect(listed).toContain("made by: the user");
+    expect(listed).toContain("name: Oven");
+    expect(listed).toContain("sends to: this chat");
+    expect(results[6][2]).toBe('Deleted the schedule "Oven".');
+
+    const schedules = new Map(
+      ((await api("/api/schedules")).body.schedules as ScheduleSummary[]).map(
+        (s) => [s.name, s],
+      ),
+    );
+    expect([...schedules.keys()].sort()).toEqual([
+      "Digest",
+      "Party",
+      "Weekly review",
+    ]);
+    expect(schedules.get("Weekly review")?.paused).toBe(true);
+    expect(schedules.get("Digest")).toMatchObject({
+      timing: { kind: "cron", cron: "0 9 * * 1-5", timeZone: "Europe/Warsaw" },
+      target: { kind: "new_chat", projectId: null, model: MODEL },
+      createdInChatId: chatId,
+    });
+    // Noon in Warsaw, in summer.
+    expect(schedules.get("Party")).toMatchObject({
+      timing: { kind: "once", at: Date.UTC(year, 6, 1, 10) },
+      target: { kind: "chat", chatId },
+    });
   });
 });

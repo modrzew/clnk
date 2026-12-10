@@ -14,6 +14,7 @@ describe("attachment notes", () => {
       text: "Look\n\nat these",
       note: expect.stringMatching(/^<attachments>\n/),
       attachments: files,
+      scheduled: null,
     });
     expect(splitUserText(withAttachments("  ", files)).text).toBe("");
     expect(withAttachments("Hi", [])).toBe("Hi");
@@ -27,6 +28,7 @@ describe("attachment notes", () => {
       text: typed,
       note: null,
       attachments: [],
+      scheduled: null,
     });
   });
 

@@ -214,6 +214,21 @@
   color: var(--text-muted);
 }
 
+/* Which schedule sent a message, above it. */
+.scheduled {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.scheduled svg {
+  flex-shrink: 0;
+}
+
 .working {
   display: flex;
   align-items: center;

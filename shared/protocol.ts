@@ -40,6 +40,18 @@ export interface UserMessage {
    * so `content` only has what the user wrote.
    */
   attachments?: Attachment[];
+  /**
+   * The schedule that sent the message, rather than the user. clnk adds it to the text Pi gets, and the
+   * server takes it out again, like attachments.
+   */
+  scheduled?: ScheduledNote;
+}
+
+/** Marks a user message a schedule sent. */
+export interface ScheduledNote {
+  scheduleId: string;
+  /** The schedule's name when it sent the message. */
+  name: string;
 }
 
 /** A file attached to a user message. Pi finds it in its chat folder under `attachments/`. */
@@ -144,6 +156,8 @@ export interface ChatSummary {
   archived: boolean;
   /** As of the last response. Null until a session reported it. */
   context: ContextUsage | null;
+  /** The schedule that started the chat, which may have been deleted since. Null for chats the user started. */
+  scheduleId: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -171,14 +185,19 @@ export type OutputKind =
 export type Theme = "system" | "light" | "dark";
 
 /**
- * How the UI looks, the same on all of a user's devices: how each kind of output is expanded, and the
- * colours. The backend only has the fields the user changed, so they come as `Partial<UserSettings>`,
- * and the defaults are up to the client.
+ * The user's preferences, the same on all of their devices: how the UI looks (how each kind of output is
+ * expanded, and the colours), and their time zone. The backend only has the fields the user changed, so
+ * they come as `Partial<UserSettings>`, and the defaults are up to the client.
  */
 export interface UserSettings extends Record<OutputKind, ExpandMode> {
   theme: Theme;
   /** As `#rrggbb`. */
   accent: string;
+  /**
+   * IANA time zone, e.g. `Europe/Warsaw`. Schedules Pi makes are in it, and Pi is told times in it.
+   * Clients set it to their device's when the backend doesn't have it yet.
+   */
+  timeZone: string;
 }
 
 export interface ProjectSummary {
@@ -236,6 +255,53 @@ export interface McpServerInfo {
   signedIn: boolean | null;
   /** A user's server that a global server added later with the same name replaces. */
   hidden: boolean;
+}
+
+/** When a schedule sends its message. */
+export type ScheduleTiming =
+  /** Once, at a time (ms since the epoch). */
+  | { kind: "once"; at: number }
+  /** Whenever a 5-field cron expression (minute hour day-of-month month day-of-week) matches, in a time zone. */
+  | { kind: "cron"; cron: string; timeZone: string };
+
+/** Where a schedule sends its message. */
+export type ScheduleTarget =
+  /** Into a chat of the user's, as if they sent it, after the run in progress if there is one. */
+  | { kind: "chat"; chatId: string }
+  /** Into a new chat each time, which it starts with the message. */
+  | { kind: "new_chat"; projectId: string | null; model: ModelRef };
+
+export interface ScheduleRun {
+  /** When the schedule was due. Runs missed while the server was down happen once, late. */
+  scheduledFor: number;
+  ranAt: number;
+  /** Skipped: the target couldn't take it then, e.g. it's archived, or its last message is still waiting. */
+  outcome: "sent" | "skipped" | "failed";
+  /** The chat the message went to. Null when it wasn't sent. */
+  chatId: string | null;
+  /** Why it was skipped or failed, or what was different about sending it, e.g. another model. */
+  detail: string | null;
+}
+
+/**
+ * A message the backend sends on its own, once or on a cron schedule. A one-off schedule is deleted once
+ * it has sent its message, and kept with its last run if that failed.
+ */
+export interface ScheduleSummary {
+  id: string;
+  name: string;
+  /** What the schedule sends. */
+  message: string;
+  timing: ScheduleTiming;
+  target: ScheduleTarget;
+  paused: boolean;
+  /** The next times it runs, soonest first, at most 3. Empty while paused, or when it won't run again. */
+  nextRuns: number[];
+  lastRun: ScheduleRun | null;
+  /** The chat in which Pi made the schedule. Null when the user made it. */
+  createdInChatId: string | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 // REST: JSON bodies under /api. Failed requests return ErrorResponse with a 4xx/5xx status.
@@ -442,6 +508,45 @@ export interface FinishMcpLoginRequest {
   url: string;
 }
 
+/** GET /api/schedules: all of the user's schedules, soonest first. */
+export interface SchedulesResponse {
+  schedules: ScheduleSummary[];
+}
+
+/**
+ * POST /api/schedules. A one-off time has to be in the future. The target has to be a chat of the user's
+ * that isn't archived, or for new chats, a model that's available and a project of the user's that isn't
+ * archived. The name defaults to the start of the message.
+ */
+export interface CreateScheduleRequest {
+  name?: string;
+  message: string;
+  timing: ScheduleTiming;
+  target: ScheduleTarget;
+  paused?: boolean;
+}
+
+/**
+ * PATCH /api/schedules/:id: any subset of the fields. Resuming a recurring schedule skips the runs it
+ * missed while paused. Resuming a one-off one whose time has passed needs a new time.
+ */
+export type UpdateScheduleRequest = Partial<CreateScheduleRequest>;
+
+export interface ScheduleResponse {
+  schedule: ScheduleSummary;
+}
+
+/*
+ * DELETE /api/schedules/:id deletes a schedule. Chats it started stay.
+ *
+ * POST /api/schedules/:id/run sends the schedule's message right away, paused or not, and responds with
+ * RunScheduleResponse once it's sent (or wasn't). Its next run stays as it was, except that a one-off
+ * schedule is done once it sent its message.
+ */
+export interface RunScheduleResponse {
+  run: ScheduleRun;
+}
+
 export interface ErrorResponse {
   error: string;
 }
@@ -470,6 +575,15 @@ export type ServerMessage =
   | { type: "projects"; projects: ProjectSummary[] }
   /** Sent right after `projects` on every connection: all of the user's chats. */
   | { type: "chats"; chats: ChatSummary[] }
+  /** Sent right after `chats` on every connection: all of the user's schedules. */
+  | { type: "schedules"; schedules: ScheduleSummary[] }
+  /**
+   * Sent to every connected client of the schedule's owner when a schedule is created or changes,
+   * including when it runs.
+   */
+  | { type: "schedule_updated"; schedule: ScheduleSummary }
+  /** Sent to every connected client of the schedule's owner, e.g. when a one-off schedule is done. */
+  | { type: "schedule_deleted"; scheduleId: string }
   /**
    * Sent to every connected client of the project's owner when a project is created or changes,
    * including its artefacts.

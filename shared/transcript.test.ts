@@ -19,6 +19,7 @@ const chat: ChatSummary = {
   status: "running",
   archived: false,
   context: null,
+  scheduleId: null,
   createdAt: 0,
   updatedAt: 0,
 };
