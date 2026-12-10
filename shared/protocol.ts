@@ -138,6 +138,14 @@ export interface ContextUsage {
   contextWindow: number;
 }
 
+/** Pi is waiting to send a model request again that failed, e.g. because the model's host is unreachable. */
+export interface PendingRetry {
+  /** Why the last attempt failed. */
+  error: string;
+  /** When the next attempt starts, in ms since the epoch. */
+  at: number;
+}
+
 export interface ChatSummary {
   id: string;
   title: string;
@@ -615,6 +623,7 @@ export type ServerMessage =
       toolOutput: Record<string, string>;
       queued: string[];
       activity: string | null;
+      retry: PendingRetry | null;
     }
   /** A finished message was appended. An assistant message replaces the streaming one. */
   | { type: "message"; chatId: string; message: ChatMessage }
@@ -641,6 +650,10 @@ export type ServerMessage =
   | { type: "queue"; chatId: string; queued: string[] }
   /** What Pi is doing besides responding, e.g. compacting the context. Null when nothing. */
   | { type: "activity"; chatId: string; activity: string | null }
+  /** Pi is waiting to retry a failed model request, or (null) no longer is. */
+  | { type: "retry"; chatId: string; retry: PendingRetry | null }
+  /** A failed reply that Pi left out of the context to try again. It's dropped from the transcript too. */
+  | { type: "message_removed"; chatId: string; timestamp: number }
   /** A run failed without producing an assistant error message. */
   | { type: "run_error"; chatId: string; error: string }
   | { type: "error"; error: string };

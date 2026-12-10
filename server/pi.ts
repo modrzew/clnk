@@ -16,6 +16,7 @@ import {
   ModelRuntime,
   type SessionEntry,
   SessionManager,
+  type SessionMessageEntry,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type {
@@ -48,7 +49,28 @@ export interface PiHost {
   extensions: boolean;
   /** Connect MCP servers, the global ones from Pi's mcp.json and each user's own. Off when null. */
   mcp: McpHost | null;
+  /** How long Pi waits to retry failed model requests. */
+  retry: RetryPolicy;
 }
+
+/**
+ * Waits between retries of a model request that failed in a way Pi deems worth retrying, e.g. the
+ * model's host is unreachable or overloaded. Each wait is twice as long as the one before.
+ */
+export interface RetryPolicy {
+  firstDelayMs: number;
+  /** The longest wait, which Pi keeps retrying at. */
+  maxDelayMs: number;
+}
+
+/**
+ * Pi gives up after 3 retries by default. clnk keeps retrying until the request gets through or the
+ * run is stopped, so a chat carries on by itself once, e.g., a laptop serving the model wakes up.
+ */
+export const RETRY_POLICY: RetryPolicy = {
+  firstDelayMs: 1000,
+  maxDelayMs: 5 * 60_000,
+};
 
 /** Where the global MCP servers come from and how Pi connects to servers. Pi's own by default; tests replace them. */
 export type McpHost = Pick<
@@ -62,6 +84,7 @@ export async function createPiHost(): Promise<PiHost> {
     agentDir: getAgentDir(),
     extensions: true,
     mcp: {},
+    retry: RETRY_POLICY,
   };
 }
 
@@ -175,6 +198,15 @@ export async function openChatSession(
   // Untrusted: the chat folder is Pi's scratch space, so config Pi writes there must not be loaded.
   const settingsManager = SettingsManager.create(options.cwd, host.agentDir, {
     projectTrusted: false,
+  });
+  // Pi reads this on every retry. Settings overrides wouldn't do: Pi drops them whenever it saves
+  // settings, e.g. on switching models.
+  const piRetry = settingsManager.getRetrySettings.bind(settingsManager);
+  settingsManager.getRetrySettings = () => ({
+    ...piRetry(),
+    maxRetries: Number.POSITIVE_INFINITY,
+    baseDelayMs: host.retry.firstDelayMs,
+    maxAgentDelayMs: host.retry.maxDelayMs,
   });
   const resourceLoader = new DefaultResourceLoader({
     cwd: options.cwd,
@@ -517,12 +549,36 @@ export function readTranscript(
 }
 
 export function transcriptFromEntries(entries: SessionEntry[]): ChatMessage[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const retried = new Set(
+    entries.flatMap(
+      (entry) => retriedReply(entry, (id) => byId.get(id))?.id ?? [],
+    ),
+  );
   const messages: ChatMessage[] = [];
   for (const entry of entries) {
+    if (retried.has(entry.id)) continue;
     const message = entryToMessage(entry);
     if (message) messages.push(message);
   }
   return messages;
+}
+
+/**
+ * The failed reply that a session entry leaves out of the model's context, if it does. Pi does so to
+ * send the request again, e.g. after a network error, and the transcript leaves the reply out too.
+ */
+export function retriedReply(
+  entry: SessionEntry,
+  getEntry: (id: string) => SessionEntry | undefined,
+): SessionMessageEntry | null {
+  if (entry.type !== "context_edit" || entry.replacement !== null) return null;
+  const target = getEntry(entry.targetId);
+  return target?.type === "message" &&
+    target.message.role === "assistant" &&
+    target.message.stopReason === "error"
+    ? target
+    : null;
 }
 
 function entryToMessage(entry: SessionEntry): ChatMessage | null {

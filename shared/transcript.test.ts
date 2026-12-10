@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { AssistantMessage, ChatSummary, ServerMessage } from "./protocol";
+import type {
+  AssistantMessage,
+  ChatMessage,
+  ChatSummary,
+  ServerMessage,
+} from "./protocol";
 import {
   applyServerMessage,
   emptyTranscript,
@@ -36,6 +41,7 @@ const snapshot: ServerMessage = {
   toolOutput: {},
   queued: [],
   activity: null,
+  retry: null,
 };
 
 function apply(...messages: ServerMessage[]): TranscriptState {
@@ -57,6 +63,7 @@ describe("applyServerMessage", () => {
       toolOutput: {},
       queued: ["steer"],
       activity: null,
+      retry: null,
       error: null,
     });
   });
@@ -209,5 +216,39 @@ describe("applyServerMessage", () => {
       error: "boom",
     });
     expect(state.activity).toBeNull();
+  });
+
+  test("shows a retry until the next attempt's reply starts, without the failed reply", () => {
+    const user: ChatMessage = { role: "user", content: "hi", timestamp: 0 };
+    const failed: AssistantMessage = {
+      ...partial,
+      stopReason: "error",
+      errorMessage: "Connection error.",
+    };
+    const retry = { error: "Connection error.", at: 1000 };
+    let state = apply(
+      { ...snapshot, messages: [user] },
+      { type: "stream_start", chatId: "c1", message: partial },
+      { type: "message", chatId: "c1", message: failed },
+      { type: "retry", chatId: "c1", retry },
+      { type: "message_removed", chatId: "c1", timestamp: failed.timestamp },
+    );
+    expect(state.messages).toEqual([user]);
+    expect(state.retry).toEqual(retry);
+
+    state = applyServerMessage(state, {
+      type: "stream_start",
+      chatId: "c1",
+      message: { ...partial, timestamp: 2 },
+    });
+    expect(state.retry).toBeNull();
+    state = apply({ ...snapshot, retry });
+    expect(state.retry).toEqual(retry);
+    state = applyServerMessage(state, {
+      type: "run_error",
+      chatId: "c1",
+      error: "boom",
+    });
+    expect(state.retry).toBeNull();
   });
 });

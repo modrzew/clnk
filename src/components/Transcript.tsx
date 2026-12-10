@@ -21,6 +21,7 @@ import type {
   ChatMessage,
   CompactionMarker,
   ImageContent,
+  PendingRetry,
   TextContent,
   ThinkingContent,
   ToolResultMessage,
@@ -29,7 +30,7 @@ import type {
 import type { TranscriptState } from "../../shared/transcript";
 import { copyText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
-import { formatTime } from "../lib/format";
+import { formatCountdown, formatTime } from "../lib/format";
 import { useExpandable } from "../lib/prefs";
 import { fadePieces, type Revealed, useReveal } from "../lib/reveal";
 import { FileList, ImageList } from "./Attachments";
@@ -69,7 +70,8 @@ export function Transcript({
   imageUrl,
   onRewind,
 }: TranscriptProps) {
-  const { messages, streaming, toolOutput, queued, activity } = transcript;
+  const { messages, streaming, toolOutput, queued, activity, retry } =
+    transcript;
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const lastScrollTop = useRef(0);
@@ -141,9 +143,15 @@ export function Transcript({
             </div>
           </div>
         ))}
-        {(waiting || activity) && (
+        {(waiting || activity || retry) && (
           <div className={styles.working} aria-live="polite">
-            <Spinner /> {activity ?? "Pi is working…"}
+            <Spinner />{" "}
+            {retry ? (
+              // A new countdown for every attempt.
+              <RetryNote key={retry.at} retry={retry} />
+            ) : (
+              (activity ?? "Pi is working…")
+            )}
           </div>
         )}
         {onRewind && lastUser && (
@@ -363,6 +371,42 @@ function EditMessage({
       </div>
     </div>
   );
+}
+
+/** Pi waits up to minutes between attempts, so the wait counts down. */
+function RetryNote({ retry }: { retry: PendingRetry }) {
+  const seconds = useSecondsUntil(retry.at);
+  return (
+    <span className={styles.retryNote}>
+      <span>
+        Retrying
+        {/* Screen readers announce the note, not every second of it. */}
+        <span aria-live="off">
+          {seconds > 0 && ` in ${formatCountdown(seconds)}`}
+        </span>
+        …
+      </span>
+      <span className={styles.retryError} title={retry.error}>
+        {retry.error}
+      </span>
+    </span>
+  );
+}
+
+/** Whole seconds left until `time` (ms since the epoch), updated as they pass. */
+function useSecondsUntil(time: number): number {
+  const [now, setNow] = useState(Date.now);
+  const seconds = Math.max(0, Math.ceil((time - now) / 1000));
+  useEffect(() => {
+    if (seconds === 0) return;
+    // Until the count goes down.
+    const timer = setTimeout(
+      () => setNow(Date.now()),
+      (time - Date.now()) % 1000 || 1000,
+    );
+    return () => clearTimeout(timer);
+  }, [time, now, seconds]);
+  return seconds;
 }
 
 function RetryButton({ onRetry }: { onRetry: () => Promise<void> }) {
