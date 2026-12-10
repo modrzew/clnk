@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useId, useState } from "react";
 import {
   LuBell,
+  LuCalendarClock,
   LuListCollapse,
   LuPalette,
   LuPlug,
@@ -22,18 +23,21 @@ import {
 } from "../lib/notifications";
 import { DEFAULT_ACCENT } from "../lib/palette";
 import { EXPAND_MODES, OUTPUT_KINDS, setExpandMode } from "../lib/prefs";
-import { useSettings } from "../lib/settings";
+import { timeZones } from "../lib/schedules";
+import { updateSettings, useSetting, useSettings } from "../lib/settings";
 import { setAccent, setTheme, THEMES } from "../lib/theme";
 import { Button, LinkButton } from "./Button";
 import { Dialog } from "./Dialog";
 import { ErrorMessage } from "./ErrorMessage";
 import { McpServers } from "./McpServers";
+import { Schedules, type SchedulesProps } from "./Schedules";
 import styles from "./Settings.module.css";
 
 const SECTIONS = (
   [
     { id: "account", label: "Account", Icon: LuUserRound },
     { id: "mcp", label: "MCP servers", Icon: LuPlug },
+    { id: "schedules", label: "Schedules", Icon: LuCalendarClock },
     { id: "notifications", label: "Notifications", Icon: LuBell },
     { id: "appearance", label: "Appearance", Icon: LuPalette },
     { id: "display", label: "Display", Icon: LuListCollapse },
@@ -58,12 +62,15 @@ export function Settings({
   open,
   client,
   user,
+  schedules,
   onClose,
   onLogOut,
 }: {
   open: boolean;
   client: BackendClient;
   user: UserInfo | null;
+  /** What the schedules section needs. */
+  schedules: Omit<SchedulesProps, "client" | "chatId">;
   onClose: () => void;
   onLogOut: () => void;
 }) {
@@ -144,12 +151,48 @@ export function Settings({
               {open && <McpServers client={client} />}
             </>
           )}
+          {section === "schedules" && (
+            <ScheduleSettings client={client} {...schedules} />
+          )}
           {section === "notifications" && <NotificationSettings />}
           {section === "appearance" && <AppearanceSettings />}
           {section === "display" && <DisplaySettings />}
         </section>
       </div>
     </Dialog>
+  );
+}
+
+function ScheduleSettings(props: Omit<SchedulesProps, "chatId">) {
+  const timeZone = useSetting("timeZone");
+  return (
+    <>
+      <p className={styles.text}>
+        Messages sent on their own, once or repeatedly, into a chat or into a
+        new chat each time. Pi can set them up and change them too.
+      </p>
+      <label className={styles.setting}>
+        <span className={styles.settingText}>
+          <span className={styles.settingLabel}>Time zone</span>
+          <span className={styles.settingHint}>
+            For schedules Pi sets up, and the times Pi is told. The same on all
+            your devices.
+          </span>
+        </span>
+        <select
+          className={styles.timeZone}
+          value={timeZone}
+          onChange={(event) => updateSettings({ timeZone: event.target.value })}
+        >
+          {timeZones(timeZone).map((zone) => (
+            <option key={zone} value={zone}>
+              {zone}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Schedules {...props} />
+    </>
   );
 }
 

@@ -6,6 +6,17 @@ const EXPAND_MODES: ExpandMode[] = ["expanded", "running", "collapsed"];
 const isExpandMode = (value: unknown) =>
   EXPAND_MODES.includes(value as ExpandMode);
 
+/** Whether a value is an IANA time zone this runtime knows, e.g. `Europe/Warsaw` or `UTC`. */
+export function isTimeZone(value: unknown): boolean {
+  if (typeof value !== "string" || !value) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** For each setting, whether a value is valid for it. */
 export const SETTING_CHECKS: Record<
   keyof UserSettings,
@@ -18,6 +29,7 @@ export const SETTING_CHECKS: Record<
   changes: isExpandMode,
   reads: isExpandMode,
   tools: isExpandMode,
+  timeZone: isTimeZone,
 };
 
 /** The valid settings among the fields of `value`. */

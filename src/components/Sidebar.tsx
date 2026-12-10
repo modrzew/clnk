@@ -2,6 +2,7 @@ import { type MouseEvent, useState } from "react";
 import {
   LuArchive,
   LuArchiveRestore,
+  LuCalendarClock,
   LuChevronRight,
   LuPlus,
   LuSlidersHorizontal,
@@ -116,6 +117,11 @@ export function Sidebar({
         className={chat.id === activeChatId ? styles.active : undefined}
         onClick={go({ name: "chat", chatId: chat.id })}
       >
+        {chat.scheduleId && (
+          <span className={styles.scheduled} title="Started by a schedule">
+            <LuCalendarClock size={13} aria-label="Started by a schedule" />
+          </span>
+        )}
         <span className={styles.chatTitle}>{chat.title}</span>
         {chat.status === "running" && <Spinner label="Running" />}
       </a>

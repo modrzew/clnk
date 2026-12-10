@@ -7,6 +7,7 @@ import {
   type CreateMcpServerRequest,
   type CreateProjectRequest,
   type CreateProjectResponse,
+  type CreateScheduleRequest,
   type ErrorResponse,
   type FinishMcpLoginRequest,
   type HealthResponse,
@@ -16,6 +17,9 @@ import {
   type McpServersResponse,
   type ModelsResponse,
   type RewindRequest,
+  type RunScheduleResponse,
+  type ScheduleResponse,
+  type SchedulesResponse,
   type ServerMessage,
   type StartMcpLoginResponse,
   UNAUTHORIZED_CLOSE_CODE,
@@ -24,6 +28,7 @@ import {
   type UpdateMcpServerRequest,
   type UpdateProjectRequest,
   type UpdateProjectResponse,
+  type UpdateScheduleRequest,
   type UpdateSettingsRequest,
   type UpdateSettingsResponse,
   type UploadArtefactResponse,
@@ -232,6 +237,36 @@ export class BackendClient {
     return this.request(`${mcpServerPath(name)}/logout`, { method: "POST" });
   }
 
+  getSchedules() {
+    return this.request<SchedulesResponse>("/api/schedules");
+  }
+
+  createSchedule(body: CreateScheduleRequest) {
+    return this.request<ScheduleResponse>("/api/schedules", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateSchedule(scheduleId: string, body: UpdateScheduleRequest) {
+    return this.request<ScheduleResponse>(schedulePath(scheduleId), {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteSchedule(scheduleId: string) {
+    return this.request(schedulePath(scheduleId), { method: "DELETE" });
+  }
+
+  /** Sends the schedule's message now. Resolves once it's sent, or wasn't. */
+  runSchedule(scheduleId: string) {
+    return this.request<RunScheduleResponse>(
+      `${schedulePath(scheduleId)}/run`,
+      { method: "POST" },
+    );
+  }
+
   /** An image in the chat's folder, which Pi embeds in a reply by its path. */
   imageUrl(chatId: string, path: string) {
     return this.fileUrl(
@@ -354,6 +389,8 @@ const projectPath = (projectId: string) =>
   `/api/projects/${encodeURIComponent(projectId)}`;
 const artefactPath = (projectId: string, name: string) =>
   `${projectPath(projectId)}/artefacts/${encodeURIComponent(name)}`;
+const schedulePath = (scheduleId: string) =>
+  `/api/schedules/${encodeURIComponent(scheduleId)}`;
 const mcpServerPath = (name: string) =>
   `/api/mcp/servers/${encodeURIComponent(name)}`;
 
