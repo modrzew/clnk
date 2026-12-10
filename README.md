@@ -11,6 +11,7 @@ I'm building it for myself to fit my specific needs so it might not be for you. 
 For more details see [docs/overview.md](docs/overview.md).
 
 - chat with a self hosted model via OpenAI compatible API and Pi
+- scheduled messages
 - projects, with artefacts and chats grouped under them
 - web, desktop (MacOS) and mobile (Android)
 - dark/light theme (of course all apps need that in 2026), plus ability to choose your own accent colour

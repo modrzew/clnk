@@ -66,7 +66,7 @@ Client-server architecture. Server is responsible for holding all data and manag
 
 - manages Pi sessions via the Pi typescript SDK
 - single chat is a single Pi session, scoped to a new folder
-- each Pi shares settings (eg. models.json, MCP, extensions, other stuff from ~/.pi/agent), the only isolated part is filesystem Pi has access to. No need for stronger isolation (eg. containers or sandboxing) - we rely on Pi getting clear instructions not to touch anything outside of the current folder. It's not a security boundary.
+- each Pi shares settings (eg. models.json, MCP, extensions, other stuff from ~/.pi/agent), the only isolated part is filesystem Pi has access to.
 - supports streaming responses and showing thinking blocks
 - chats are persisted in storage (metadata in a database, transcript in JSONL files), folders that Pi is scoped to are transient - they should be kept around but with expectation that they can be pruned at some point, so Pi should be able to handle that gracefully - eg. by reporting that files were lost. There is no automatic pruning at this stage.
   - Pi JSONL sessions are stored in a separate folder outside of ~/.pi/agent/sessions - transcripts are the only copy of a chat, so they live in the app's data folder where the Pi CLI's session picker can't rename or delete them, and where they can be grouped per user
