@@ -29,6 +29,7 @@ import type {
   ModelsResponse,
 } from "../shared/protocol";
 import { ATTACHMENTS_DIR, toUserMessage } from "./attachments";
+import { type Sandbox, TMP_DIR, UNSANDBOXED_TOOLS } from "./sandbox";
 
 export type AgentMessage = Extract<
   AgentSessionEvent,
@@ -47,6 +48,8 @@ export interface PiHost {
   extensions: boolean;
   /** Connect MCP servers, the global ones from Pi's mcp.json and each user's own. Off when null. */
   mcp: McpHost | null;
+  /** Keeps each chat's tools to its own folder. Without it, they reach whatever the server can. */
+  sandbox: Sandbox | null;
 }
 
 /** Where the global MCP servers come from and how Pi connects to servers. Pi's own by default; tests replace them. */
@@ -55,12 +58,13 @@ export type McpHost = Pick<
   "loadConfig" | "createTransport"
 >;
 
-export async function createPiHost(): Promise<PiHost> {
+export async function createPiHost(sandbox: Sandbox | null): Promise<PiHost> {
   return {
     modelRuntime: await ModelRuntime.create(),
     agentDir: getAgentDir(),
     extensions: true,
     mcp: {},
+    sandbox,
   };
 }
 
@@ -98,6 +102,8 @@ export interface ChatSessionOptions {
   chatId: string;
   /** The chat's folder, which Pi is told to stay inside. */
   cwd: string;
+  /** Folders outside it that Pi may read, like the project's artefacts. */
+  readOnlyDirs: string[];
   sessionDir: string;
   /** Existing transcript to continue. A new one is started when null or missing. */
   sessionFile: string | null;
@@ -172,7 +178,7 @@ export async function openChatSession(
       ...(host.mcp ? mcpExtensions(host, host.mcp, options.mcp) : []),
       ...(options.project ? [projectExtension(options.project)] : []),
     ],
-    appendSystemPrompt: [chatInstructions(options.cwd)],
+    appendSystemPrompt: [chatInstructions(options.cwd, host.sandbox !== null)],
   });
   await resourceLoader.reload();
   for (const { path, error } of resourceLoader.getExtensions().errors) {
@@ -198,6 +204,15 @@ export async function openChatSession(
     settingsManager,
     resourceLoader,
     sessionManager,
+    // Take the place of Pi's own, and of extensions' tools with the same names.
+    customTools: host.sandbox?.tools(
+      { cwd: options.cwd, readOnly: options.readOnlyDirs },
+      {
+        autoResizeImages: settingsManager.getImageAutoResize(),
+        commandPrefix: settingsManager.getShellCommandPrefix(),
+      },
+    ),
+    excludeTools: host.sandbox ? UNSANDBOXED_TOOLS : undefined,
   });
   // Starts extensions (MCP connects here). Without a UI context, extension dialogs are skipped.
   await session.bindExtensions({});
@@ -344,11 +359,16 @@ function projectExtension(project: ProjectHooks): InlineExtension {
   };
 }
 
-function chatInstructions(cwd: string): string {
+function chatInstructions(cwd: string, sandboxed: boolean): string {
   return [
     "You are running behind clnk, a chat app for Pi. Each chat has its own working directory:",
     cwd,
     "Do not read, create, modify or delete anything outside of this directory.",
+    ...(sandboxed
+      ? [
+          `Your tools run in a sandbox that enforces this: they can only change files in your working directory, and can't read the server's other files. /tmp is not writable, so put temporary files in $TMPDIR (${TMP_DIR}/ in your working directory).`,
+        ]
+      : []),
     "The directory is scratch space and can be cleared between sessions. If files from earlier in this conversation are missing, tell the user they were lost instead of assuming they still exist.",
     `Files the user attaches to a message are saved in ${ATTACHMENTS_DIR}/ in your working directory, and listed in an <attachments> block at the end of the message. Images marked inline="true" are also included in the message itself. Treat the files as the user's, and leave them unchanged unless asked to change them.`,
     "To show the user an image file (PNG, JPEG, GIF or WebP) from your working directory, embed it in your reply with Markdown, e.g. ![A chart of the results](chart.png), with the path relative to your working directory. The user sees the image where you put it. You don't need to read an image to show it.",

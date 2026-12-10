@@ -5,6 +5,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -37,6 +39,7 @@ import {
 import { type App, startApp } from "./app";
 import { Db } from "./db";
 import type { McpHost, PiHost } from "./pi";
+import { checkSandbox, type Sandbox } from "./sandbox";
 
 const MODEL: ModelRef = { provider: "faux", id: "faux-1" };
 
@@ -81,6 +84,7 @@ async function createHost(
       agentDir: join(dir, "agent"),
       extensions: false,
       mcp: null,
+      sandbox: null,
     },
     faux,
   };
@@ -95,6 +99,8 @@ async function setup(
     tokensPerSecond?: number;
     /** Connects MCP servers. */
     mcp?: McpHost;
+    /** Locks chats' tools into their folders. */
+    sandbox?: Sandbox;
     idleTimeoutMs?: number;
   } = {},
 ) {
@@ -102,6 +108,7 @@ async function setup(
   const dataDir = options.restartOf?.dataDir ?? join(dir, "data");
   const { host, faux } = await createHost(dir, options.tokensPerSecond);
   host.mcp = options.mcp ?? null;
+  host.sandbox = options.sandbox ?? null;
   // Committing to a database on disk syncs it, which takes ~10ms a time on some filesystems.
   const db = options.restartOf
     ? options.restartOf.db
@@ -122,7 +129,13 @@ async function setup(
   // A restarted server has the account already.
   if (!options.restartOf) createUser("alice");
   const app = startApp({
-    config: { host: "127.0.0.1", port: 0, dataDir, webDir: null },
+    config: {
+      host: "127.0.0.1",
+      port: 0,
+      dataDir,
+      webDir: null,
+      sandbox: { mode: "off", readOnly: [], env: [] },
+    },
     pi: host,
     idleTimeoutMs: options.idleTimeoutMs ?? 50,
     db,
@@ -2057,5 +2070,161 @@ describe("MCP servers", () => {
       ["tracker", false],
       ["mail", true],
     ]);
+  });
+});
+
+/** Landlock, where the kernel has it. Elsewhere, like on macOS, its tests are skipped. */
+const { sandbox } = checkSandbox({
+  mode: "auto",
+  readOnly: [],
+  env: ["CLNK_TEST_SHARED"],
+});
+
+describe.skipIf(!sandbox)("sandbox", () => {
+  /** Sends a message whose run makes each tool call in turn, then replies "Done.". */
+  async function runTools(
+    { api, faux }: Awaited<ReturnType<typeof setup>>,
+    client: TestClient,
+    calls: ReturnType<typeof fauxToolCall>[],
+    projectId?: string,
+  ) {
+    faux.setResponses([
+      ...calls.map((call) =>
+        fauxAssistantMessage(call, { stopReason: "toolUse" }),
+      ),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { body } = await api(
+      "/api/chats",
+      post({ model: MODEL, message: "Go", projectId }),
+    );
+    const chatId = body.chat.id as string;
+    client.send({ type: "subscribe", chatId });
+    await waitForReply(client, chatId, "Done.");
+    return chatId;
+  }
+
+  test("keeps a chat's tools out of other chats' folders", async () => {
+    const app = await setup({ sandbox: sandbox! });
+    const { dataDir, userId } = app;
+    const client = await app.connect();
+    const other = await runTools(app, client, []);
+    const otherDir = join(dataDir, "workspaces", userId, other);
+    writeFileSync(join(otherDir, "secret.txt"), "Other chat's secret");
+    process.env.CLNK_TEST_SECRET = "API key";
+    process.env.CLNK_TEST_SHARED = "shared";
+    cleanup.push(() => {
+      delete process.env.CLNK_TEST_SECRET;
+      delete process.env.CLNK_TEST_SHARED;
+    });
+
+    const chatId = await runTools(app, client, [
+      fauxToolCall("bash", { command: `cat ../${other}/secret.txt` }),
+      fauxToolCall("read", { path: `../${other}/secret.txt` }),
+      fauxToolCall("write", { path: `../${other}/planted.txt`, content: "x" }),
+      fauxToolCall("bash", { command: `ls ../${other}` }),
+      // A link is no way around it.
+      fauxToolCall("bash", {
+        command: `ln -s ../${other} other && cat other/secret.txt`,
+      }),
+      fauxToolCall("read", { path: "other/secret.txt" }),
+      // Nor is the server's view of the filesystem.
+      fauxToolCall("bash", {
+        command: `cat /proc/${process.pid}/root${otherDir}/secret.txt`,
+      }),
+      fauxToolCall("bash", { command: "echo mine > own.txt && cat own.txt" }),
+      fauxToolCall("edit", {
+        path: "own.txt",
+        edits: [{ oldText: "mine", newText: "ours" }],
+      }),
+      fauxToolCall("read", { path: "own.txt" }),
+      fauxToolCall("bash", {
+        command: 'echo "[$CLNK_TEST_SECRET] [$CLNK_TEST_SHARED] $HOME $TMPDIR"',
+      }),
+    ]);
+
+    const cwd = join(dataDir, "workspaces", userId, chatId);
+    const results = toolResults(client, chatId);
+    expect(results.map(([tool, isError]) => [tool, isError])).toEqual([
+      ["bash", true],
+      ["read", true],
+      ["write", true],
+      ["bash", true],
+      ["bash", true],
+      ["read", true],
+      ["bash", true],
+      ["bash", false],
+      ["edit", false],
+      ["read", false],
+      ["bash", false],
+    ]);
+    expect(results[0][2]).toContain("Permission denied");
+    expect(results[1][2]).toContain("EACCES");
+    expect(results[2][2]).toContain("EACCES");
+    expect(results.map(([, , text]) => text).join()).not.toContain(
+      "Other chat's secret",
+    );
+    expect(readdirSync(otherDir)).toEqual(["secret.txt"]);
+    expect(readFileSync(join(cwd, "own.txt"), "utf8")).toBe("ours\n");
+    // Only what it's told to pass on of the server's environment.
+    expect(results[10][2]).toBe(`[] [shared] ${cwd} ${join(cwd, ".tmp")}\n`);
+  });
+
+  test("lets project chats read the artefacts, but not change them", async () => {
+    const app = await setup({ sandbox: sandbox! });
+    const client = await app.connect();
+    const projectId = await createProject(app.api, "Pirates");
+    await app.api(
+      `/api/projects/${projectId}/artefacts/map.txt`,
+      put("X marks the spot"),
+    );
+
+    const chatId = await runTools(
+      app,
+      client,
+      [
+        fauxToolCall("bash", { command: "cat artefacts/map.txt" }),
+        fauxToolCall("read", { path: "artefacts/map.txt" }),
+        fauxToolCall("bash", { command: "echo forged > artefacts/forged.txt" }),
+        fauxToolCall("bash", { command: "rm -f artefacts/map.txt" }),
+        fauxToolCall("write", { path: "artefacts/map.txt", content: "Nope" }),
+      ],
+      projectId,
+    );
+
+    expect(
+      toolResults(client, chatId).map(([tool, isError]) => [tool, isError]),
+    ).toEqual([
+      ["bash", false],
+      ["read", false],
+      ["bash", true],
+      ["bash", true],
+      ["write", true],
+    ]);
+    const artefacts = join(app.dataDir, "artefacts", app.userId, projectId);
+    expect(readdirSync(artefacts)).toEqual(["map.txt"]);
+    expect(readFileSync(join(artefacts, "map.txt"), "utf8")).toBe(
+      "X marks the spot",
+    );
+  });
+
+  test("kills commands that run out of time", async () => {
+    const app = await setup({ sandbox: sandbox! });
+    const client = await app.connect();
+    const chatId = await runTools(app, client, [
+      fauxToolCall("bash", { command: "echo $$ > pid; sleep 30", timeout: 1 }),
+    ]);
+
+    const [[, isError, text]] = toolResults(client, chatId);
+    expect(isError).toBe(true);
+    expect(text).toContain("timed out");
+    const pid = Number(
+      readFileSync(
+        join(app.dataDir, "workspaces", app.userId, chatId, "pid"),
+        "utf8",
+      ),
+    );
+    // Its whole process group is gone.
+    expect(() => process.kill(-pid, 0)).toThrow();
   });
 });

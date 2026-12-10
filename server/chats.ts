@@ -489,9 +489,12 @@ export class ChatService {
     mkdirSync(cwd, { recursive: true });
     mkdirSync(sessionDir, { recursive: true });
 
+    const artefacts =
+      chat.projectId && this.options.projects.artefactsOf(chat.projectId);
     const session = await openChatSession(this.options.pi, {
       chatId: chat.id,
       cwd,
+      readOnlyDirs: artefacts ? [artefacts] : [],
       sessionDir,
       sessionFile: chat.sessionFile ? join(dataDir, chat.sessionFile) : null,
       model: chat.model,
