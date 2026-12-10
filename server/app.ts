@@ -17,6 +17,11 @@ import {
   type ModelRef,
   type ProjectsResponse,
   type RewindRequest,
+  type RunScheduleResponse,
+  type ScheduleResponse,
+  type SchedulesResponse,
+  type ScheduleTarget,
+  type ScheduleTiming,
   type ServerMessage,
   type StartMcpLoginResponse,
   UNAUTHORIZED_CLOSE_CODE,
@@ -24,6 +29,7 @@ import {
   type UpdateChatResponse,
   type UpdateProjectRequest,
   type UpdateProjectResponse,
+  type UpdateScheduleRequest,
   type UpdateSettingsRequest,
   type UpdateSettingsResponse,
   type UploadArtefactResponse,
@@ -43,6 +49,7 @@ import { Db, type UserRow } from "./db";
 import { McpService } from "./mcp";
 import { listModels, type PiHost } from "./pi";
 import { ProjectService } from "./projects";
+import { ScheduleService } from "./schedules";
 
 interface SocketData {
   /** Null without a valid token: the socket is closed as soon as it opens. */
@@ -101,7 +108,7 @@ export function startApp({
     dataDir: config.dataDir,
     publish,
   });
-  const chats = new ChatService({
+  const chats: ChatService = new ChatService({
     db,
     pi,
     projects,
@@ -109,7 +116,16 @@ export function startApp({
     dataDir: config.dataDir,
     idleTimeoutMs,
     publish,
+    // Only called once a chat's session opens, after the schedules below are there.
+    scheduleTools: (chatId) => schedules.toolsFor(chatId),
   });
+  const schedules: ScheduleService = new ScheduleService({
+    db,
+    pi,
+    chats,
+    publish,
+  });
+  schedules.start();
 
   async function handleApi(
     req: Request,
@@ -252,6 +268,45 @@ export function startApp({
         return json({ ok: true }, 202);
       }
     }
+    if (path === "/api/schedules" && method === "GET")
+      return json({
+        schedules: schedules.list(userId),
+      } satisfies SchedulesResponse);
+    if (path === "/api/schedules" && method === "POST") {
+      const body = parseScheduleRequest(await readJson(req));
+      if (body.message === undefined)
+        throw new HttpError(400, "message must be a string");
+      if (!body.timing) throw new HttpError(400, "timing is missing");
+      if (!body.target) throw new HttpError(400, "target is missing");
+      const schedule = schedules.create(userId, {
+        ...body,
+        message: body.message,
+        timing: body.timing,
+        target: body.target,
+      });
+      return json({ schedule } satisfies ScheduleResponse, 201);
+    }
+    const scheduleMatch = path.match(/^\/api\/schedules\/([^/]+)(\/[a-z]+)?$/);
+    if (scheduleMatch) {
+      const scheduleId = decodeSegment(scheduleMatch[1]);
+      const route = `${method} ${scheduleMatch[2] ?? ""}`;
+      if (route === "PATCH ") {
+        const schedule = schedules.update(
+          userId,
+          scheduleId,
+          parseScheduleRequest(await readJson(req)),
+        );
+        return json({ schedule } satisfies ScheduleResponse);
+      }
+      if (route === "DELETE ") {
+        schedules.delete(userId, scheduleId);
+        return json({ ok: true });
+      }
+      if (route === "POST /run") {
+        const run = await schedules.runNow(userId, scheduleId);
+        return json({ run } satisfies RunScheduleResponse);
+      }
+    }
     if (path === "/api/projects" && method === "GET") {
       return json({
         projects: projects.listProjects(userId),
@@ -384,6 +439,7 @@ export function startApp({
         send(ws, { type: "settings", settings: db.getSettings(userId) });
         send(ws, { type: "projects", projects: projects.listProjects(userId) });
         send(ws, { type: "chats", chats: chats.listChats(userId) });
+        send(ws, { type: "schedules", schedules: schedules.list(userId) });
         ws.subscribe(userTopic(userId));
       },
       close(ws) {
@@ -416,7 +472,10 @@ export function startApp({
     server,
     url: server.url,
     async stop() {
+      // First, so that no schedule starts a run while the chats shut down.
+      const schedulesStopped = schedules.stop();
       await chats.shutdown();
+      await schedulesStopped;
       await server?.stop(true);
       db.close();
     },
@@ -525,6 +584,59 @@ function parseSettings(body: Record<string, unknown>): UpdateSettingsRequest {
       throw new HttpError(400, `${key} isn't a valid value`);
   }
   return validSettings(body);
+}
+
+/** The fields of a schedule that are there, checked for their types. */
+function parseScheduleRequest(
+  body: Record<string, unknown>,
+): UpdateScheduleRequest {
+  const request: UpdateScheduleRequest = {};
+  if (body.name !== undefined) request.name = parseString(body.name, "name");
+  if (body.message !== undefined)
+    request.message = parseString(body.message, "message");
+  if (body.timing !== undefined) request.timing = parseTiming(body.timing);
+  if (body.target !== undefined) request.target = parseTarget(body.target);
+  if (body.paused !== undefined) {
+    if (typeof body.paused !== "boolean")
+      throw new HttpError(400, "paused must be a boolean");
+    request.paused = body.paused;
+  }
+  return request;
+}
+
+function parseTiming(value: unknown): ScheduleTiming {
+  const timing = value as Record<string, unknown> | null;
+  if (timing?.kind === "once") {
+    if (typeof timing.at !== "number" || !Number.isFinite(timing.at))
+      throw new HttpError(400, "timing.at must be a number");
+    return { kind: "once", at: timing.at };
+  }
+  if (timing?.kind === "cron")
+    return {
+      kind: "cron",
+      cron: parseString(timing.cron, "timing.cron"),
+      timeZone: parseString(timing.timeZone, "timing.timeZone"),
+    };
+  throw new HttpError(400, 'timing.kind must be "once" or "cron"');
+}
+
+function parseTarget(value: unknown): ScheduleTarget {
+  const target = value as Record<string, unknown> | null;
+  if (target?.kind === "chat")
+    return {
+      kind: "chat",
+      chatId: parseString(target.chatId, "target.chatId"),
+    };
+  if (target?.kind === "new_chat") {
+    if (target.projectId !== null && typeof target.projectId !== "string")
+      throw new HttpError(400, "target.projectId must be a string or null");
+    return {
+      kind: "new_chat",
+      projectId: target.projectId,
+      model: parseModel(target.model),
+    };
+  }
+  throw new HttpError(400, 'target.kind must be "chat" or "new_chat"');
 }
 
 function parseRewind(body: Record<string, unknown>): RewindRequest {

@@ -11,6 +11,11 @@ interface Backend {
   updateSettings(changes: Changes): Promise<unknown>;
 }
 
+/** This device's time zone. */
+export function deviceTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
 const DEFAULTS: UserSettings = {
   theme: "system",
   accent: DEFAULT_ACCENT,
@@ -19,6 +24,7 @@ const DEFAULTS: UserSettings = {
   changes: "expanded",
   reads: "collapsed",
   tools: "collapsed",
+  timeZone: deviceTimeZone(),
 };
 
 // The settings are the backend's. This is a copy to start with until it answers, whoever logs in then.

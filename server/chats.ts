@@ -42,6 +42,8 @@ import {
   type PiHost,
   type ProjectHooks,
   readTranscript,
+  retriedReply,
+  type ScheduleTools,
   toChatMessage,
   transcriptFromEntries,
 } from "./pi";
@@ -62,6 +64,13 @@ export class HttpError extends Error {
   }
 }
 
+/** The chat can't take a message right now: it's archived, or busy. Schedules skip it then. */
+export class UnavailableError extends HttpError {
+  constructor(message: string) {
+    super(409, message);
+  }
+}
+
 /** A chat whose Pi session is loaded in memory. */
 interface Runtime {
   session: AgentSession;
@@ -71,6 +80,8 @@ interface Runtime {
   agentActive: boolean;
   /** Pi ran since the chat was last idle, and wasn't stopped: chat_finished is due once it's idle. */
   finishPending: boolean;
+  /** Messages waiting for Pi to read them, as Pi got them. */
+  queued: string[];
   unsubscribe: () => void;
   idleTimer?: ReturnType<typeof setTimeout>;
 }
@@ -84,8 +95,16 @@ export interface ChatServiceOptions {
   mcp: McpService;
   dataDir: string;
   publish: Publish;
+  /** The schedule tools of Pi in a chat. */
+  scheduleTools: (chatId: string) => ScheduleTools;
   /** How long an idle chat keeps its Pi session loaded. */
   idleTimeoutMs?: number;
+}
+
+/** A chat a schedule starts. */
+export interface ScheduledChat {
+  scheduleId: string;
+  title: string;
 }
 
 const TITLE_LENGTH = 80;
@@ -121,6 +140,7 @@ export class ChatService {
     message: string,
     projectId?: string,
     files: File[] = [],
+    scheduled?: ScheduledChat,
   ): Promise<ChatSummary> {
     if (!message.trim() && !files.length)
       throw new HttpError(400, "Message is empty");
@@ -136,11 +156,13 @@ export class ChatService {
       id: randomUUID(),
       userId,
       projectId: projectId ?? null,
-      title: titleFrom(message.trim() ? message : files[0].name),
+      title:
+        scheduled?.title ?? titleFrom(message.trim() ? message : files[0].name),
       model,
       sessionFile: null,
       archivedAt: null,
       context: null,
+      scheduleId: scheduled?.scheduleId ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -175,6 +197,32 @@ export class ChatService {
     const chat = this.getOpenChat(userId, chatId);
     if (this.rewinding.has(chatId)) throw busy();
     await this.sendWithFiles(chat, message, files);
+  }
+
+  /**
+   * Sends a schedule's message: Pi reads it once it's done with the run in progress, if any. Refused with
+   * 409 while the schedule's last message is still waiting for Pi, so they don't pile up.
+   */
+  async sendScheduled(
+    userId: string,
+    chatId: string,
+    text: string,
+    scheduleId: string,
+  ): Promise<void> {
+    const chat = this.getOpenChat(userId, chatId);
+    if (this.rewinding.has(chatId)) throw busy();
+    const waiting = this.runtimes
+      .get(chatId)
+      ?.queued.some(
+        (queued) => splitUserText(queued).scheduled?.scheduleId === scheduleId,
+      );
+    if (waiting)
+      throw new UnavailableError("Its last message is still waiting for Pi");
+    await this.startRun(chat, text, [], "followUp");
+  }
+
+  isRunning(chatId: string): boolean {
+    return this.status(chatId) === "running";
   }
 
   /** Stops the chat's run. Returns the steering messages Pi hadn't read yet, which are dropped. */
@@ -312,6 +360,8 @@ export class ChatService {
     chat: ChatRow,
     message: string,
     images: ImageContent[] = [],
+    /** While a run is in progress: steer it, or follow up once it's done. */
+    whileRunning: "steer" | "followUp" = "steer",
   ) {
     if (!message.trim()) throw new HttpError(400, "Message is empty");
     if (this.closing) throw new HttpError(503, "Server is shutting down");
@@ -338,7 +388,7 @@ export class ChatService {
         // Slash commands and prompt templates are out of scope, so send the text to the model as written.
         expandPromptTemplates: false,
         // While a run is in progress, queue the message for it instead of failing.
-        streamingBehavior: "steer",
+        streamingBehavior: whileRunning,
         preflightResult: () => {
           accepted = true;
           resolve();
@@ -502,6 +552,7 @@ export class ChatService {
       project: chat.projectId
         ? this.projectHooks(chat.projectId, cwd)
         : undefined,
+      schedules: this.options.scheduleTools(chat.id),
     });
     if (session.sessionFile) {
       const sessionFile = relative(dataDir, session.sessionFile);
@@ -518,6 +569,7 @@ export class ChatService {
       },
       agentActive: false,
       finishPending: false,
+      queued: [],
       unsubscribe: () => {},
     };
     runtime.unsubscribe = session.subscribe((event) =>
@@ -593,10 +645,11 @@ export class ChatService {
         break;
       }
       case "queue_update":
+        runtime.queued = [...event.steering, ...event.followUp];
         this.emit(chatId, runtime, {
           type: "queue",
           chatId,
-          queued: [...event.steering, ...event.followUp].map(queuedText),
+          queued: runtime.queued.map(queuedText),
         });
         break;
       case "compaction_start":
@@ -621,15 +674,31 @@ export class ChatService {
         this.refreshContext(chatId, runtime);
         break;
       case "auto_retry_start":
-        this.setActivity(
+      case "summarization_retry_scheduled":
+        this.emit(chatId, runtime, {
+          type: "retry",
           chatId,
-          runtime,
-          `Retrying after an error (attempt ${event.attempt} of ${event.maxAttempts})…`,
-        );
+          retry: { error: event.errorMessage, at: Date.now() + event.delayMs },
+        });
         break;
       case "auto_retry_end":
-        this.setActivity(chatId, runtime, null);
+      case "summarization_retry_attempt_start":
+      case "summarization_retry_finished":
+        if (runtime.transcript.retry)
+          this.emit(chatId, runtime, { type: "retry", chatId, retry: null });
         break;
+      case "entry_appended": {
+        const reply = retriedReply(event.entry, (id) =>
+          runtime.session.sessionManager.getEntry(id),
+        );
+        if (reply)
+          this.emit(chatId, runtime, {
+            type: "message_removed",
+            chatId,
+            timestamp: reply.message.timestamp,
+          });
+        break;
+      }
       case "session_info_changed":
         // Set by extensions that name sessions.
         if (event.name) {
@@ -760,12 +829,12 @@ export class ChatService {
   private getOpenChat(userId: string, chatId: string): ChatRow {
     const chat = this.getChat(userId, chatId);
     if (chat.archivedAt !== null)
-      throw new HttpError(409, "Unarchive the chat to continue it");
+      throw new UnavailableError("Unarchive the chat to continue it");
     const project = chat.projectId
       ? this.options.db.getProjectById(chat.projectId)
       : null;
     if (project && project.archivedAt !== null)
-      throw new HttpError(409, "Unarchive the project to continue this chat");
+      throw new UnavailableError("Unarchive the project to continue this chat");
     return chat;
   }
 
@@ -778,6 +847,7 @@ export class ChatService {
       toolOutput: transcript.toolOutput,
       queued: transcript.queued,
       activity: transcript.activity,
+      retry: transcript.retry,
     };
   }
 
@@ -790,6 +860,7 @@ export class ChatService {
       status: this.status(chat.id),
       archived: chat.archivedAt !== null,
       context: chat.context,
+      scheduleId: chat.scheduleId,
       createdAt: chat.createdAt,
       updatedAt: chat.updatedAt,
     };
@@ -804,7 +875,7 @@ export class ChatService {
   }
 }
 
-const busy = () => new HttpError(409, "Pi is still working on this chat");
+const busy = () => new UnavailableError("Pi is still working on this chat");
 
 type UserContent = Extract<ChatMessage, { role: "user" }>["content"];
 

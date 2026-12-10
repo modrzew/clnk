@@ -1,4 +1,5 @@
 import type { ModelInfo, ModelRef } from "../../shared/protocol";
+import { cx } from "../lib/cx";
 import { groupByProvider, modelKey } from "../lib/models";
 import styles from "./ModelSelect.module.css";
 
@@ -6,14 +7,21 @@ interface ModelSelectProps {
   models: ModelInfo[];
   value: ModelRef | undefined;
   onChange: (model: ModelRef) => void;
+  /** Compact sits quietly beside the message box. Field is a full-width form field. */
+  variant?: "compact" | "field";
 }
 
-export function ModelSelect({ models, value, onChange }: ModelSelectProps) {
+export function ModelSelect({
+  models,
+  value,
+  onChange,
+  variant = "compact",
+}: ModelSelectProps) {
   const selected = value ? modelKey(value) : "";
   const known = models.some((model) => modelKey(model) === selected);
   return (
     <select
-      className={styles.select}
+      className={cx(styles.select, variant === "field" && styles.field)}
       aria-label="Model"
       title={value ? modelKey(value) : undefined}
       value={selected}

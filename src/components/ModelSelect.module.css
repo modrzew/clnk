@@ -16,3 +16,23 @@
   color: var(--text);
   text-shadow: none;
 }
+
+.field {
+  max-width: none;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 14px;
+  color: var(--text);
+  outline: none;
+}
+
+.field:focus {
+  border-color: var(--accent);
+}
+
+.field:hover,
+.field:focus-visible {
+  background: var(--bg);
+}

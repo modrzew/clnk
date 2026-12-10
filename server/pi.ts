@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { Type } from "@earendil-works/pi-ai";
+import { StringEnum, Type } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -16,6 +16,7 @@ import {
   ModelRuntime,
   type SessionEntry,
   SessionManager,
+  type SessionMessageEntry,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type {
@@ -30,6 +31,7 @@ import type {
 } from "../shared/protocol";
 import { ATTACHMENTS_DIR, toUserMessage } from "./attachments";
 import { type Sandbox, TMP_DIR, UNSANDBOXED_TOOLS } from "./sandbox";
+import type { PiScheduleInput } from "./schedules";
 
 export type AgentMessage = Extract<
   AgentSessionEvent,
@@ -48,9 +50,30 @@ export interface PiHost {
   extensions: boolean;
   /** Connect MCP servers, the global ones from Pi's mcp.json and each user's own. Off when null. */
   mcp: McpHost | null;
+  /** How long Pi waits to retry failed model requests. */
+  retry: RetryPolicy;
   /** Keeps each chat's tools to its own folder. Without it, they reach whatever the server can. */
   sandbox: Sandbox | null;
 }
+
+/**
+ * Waits between retries of a model request that failed in a way Pi deems worth retrying, e.g. the
+ * model's host is unreachable or overloaded. Each wait is twice as long as the one before.
+ */
+export interface RetryPolicy {
+  firstDelayMs: number;
+  /** The longest wait, which Pi keeps retrying at. */
+  maxDelayMs: number;
+}
+
+/**
+ * Pi gives up after 3 retries by default. clnk keeps retrying until the request gets through or the
+ * run is stopped, so a chat carries on by itself once, e.g., a laptop serving the model wakes up.
+ */
+export const RETRY_POLICY: RetryPolicy = {
+  firstDelayMs: 1000,
+  maxDelayMs: 5 * 60_000,
+};
 
 /** Where the global MCP servers come from and how Pi connects to servers. Pi's own by default; tests replace them. */
 export type McpHost = Pick<
@@ -64,6 +87,7 @@ export async function createPiHost(sandbox: Sandbox | null): Promise<PiHost> {
     agentDir: getAgentDir(),
     extensions: true,
     mcp: {},
+    retry: RETRY_POLICY,
     sandbox,
   };
 }
@@ -112,6 +136,19 @@ export interface ChatSessionOptions {
   mcp: UserMcp;
   /** For chats in a project. */
   project?: ProjectHooks;
+  /** Lets Pi see and change the user's schedules. */
+  schedules: ScheduleTools;
+}
+
+/**
+ * What the schedule tools do, as Pi in a chat. Each returns what to tell Pi, and throws errors worded
+ * for Pi.
+ */
+export interface ScheduleTools {
+  list(): string;
+  create(input: PiScheduleInput): string;
+  update(id: string, input: PiScheduleInput): string;
+  delete(id: string): string;
 }
 
 /** What a chat's session needs of its owner's MCP servers. */
@@ -168,6 +205,15 @@ export async function openChatSession(
   const settingsManager = SettingsManager.create(options.cwd, host.agentDir, {
     projectTrusted: false,
   });
+  // Pi reads this on every retry. Settings overrides wouldn't do: Pi drops them whenever it saves
+  // settings, e.g. on switching models.
+  const piRetry = settingsManager.getRetrySettings.bind(settingsManager);
+  settingsManager.getRetrySettings = () => ({
+    ...piRetry(),
+    maxRetries: Number.POSITIVE_INFINITY,
+    baseDelayMs: host.retry.firstDelayMs,
+    maxAgentDelayMs: host.retry.maxDelayMs,
+  });
   const resourceLoader = new DefaultResourceLoader({
     cwd: options.cwd,
     agentDir: host.agentDir,
@@ -177,6 +223,7 @@ export async function openChatSession(
       ...(host.extensions ? builtinExtensions() : []),
       ...(host.mcp ? mcpExtensions(host, host.mcp, options.mcp) : []),
       ...(options.project ? [projectExtension(options.project)] : []),
+      scheduleExtension(options.schedules),
     ],
     appendSystemPrompt: [chatInstructions(options.cwd, host.sandbox !== null)],
   });
@@ -359,6 +406,139 @@ function projectExtension(project: ProjectHooks): InlineExtension {
   };
 }
 
+const scheduleTime = {
+  at: Type.Optional(
+    Type.String({
+      description:
+        "Once, at this time, like 2026-12-07T09:00. In the user's time zone unless it has an offset.",
+    }),
+  ),
+  in_minutes: Type.Optional(
+    Type.Number({ description: "Once, this many minutes from now." }),
+  ),
+  cron: Type.Optional(
+    Type.String({
+      description:
+        "Repeatedly, whenever this 5-field cron expression (minute hour day-of-month month day-of-week) matches, e.g. 0 9 * * 1-5 for weekdays at 9:00. At most once an hour.",
+    }),
+  ),
+  time_zone: Type.Optional(
+    Type.String({
+      description:
+        "IANA time zone to read at and cron in, if not the user's own.",
+    }),
+  ),
+};
+
+/** Runs a schedule tool. Its result is what to tell Pi, and what it throws is an error for Pi. */
+const answer = (tool: () => string) =>
+  new Promise<{
+    content: { type: "text"; text: string }[];
+    details: undefined;
+  }>((resolve) =>
+    resolve({ content: [{ type: "text", text: tool() }], details: undefined }),
+  );
+
+const scheduleInput = (params: {
+  name?: string;
+  message?: string;
+  at?: string;
+  in_minutes?: number;
+  cron?: string;
+  time_zone?: string;
+}): PiScheduleInput => ({
+  name: params.name,
+  message: params.message,
+  at: params.at,
+  inMinutes: params.in_minutes,
+  cron: params.cron,
+  timeZone: params.time_zone,
+});
+
+/** Lets Pi schedule messages, and see and change all of the user's schedules. Loaded even when other extensions aren't. */
+function scheduleExtension(schedules: ScheduleTools): InlineExtension {
+  const scheduleMessage = defineTool({
+    name: "schedule_message",
+    label: "Schedule message",
+    description:
+      "Schedules a message to be sent later, once or repeatedly, into this chat or into a new chat each time. When it's sent, you get it as a user message that ends in a <scheduled> tag. Use it for reminders, follow-ups and recurring tasks. Give one of at, in_minutes and cron. Repeating schedules run at most once an hour: to do something more often, schedule a one-off message, and schedule the next one when it arrives. list_schedules tells the current time.",
+    promptSnippet: "Schedule a message for later, once or repeatedly",
+    parameters: Type.Object({
+      message: Type.String({
+        description:
+          "What you'll get when it's sent. Make it stand on its own: in a new chat, you won't have this conversation.",
+      }),
+      name: Type.Optional(
+        Type.String({
+          description:
+            "A short name the user knows it by. Defaults to the start of the message.",
+        }),
+      ),
+      ...scheduleTime,
+      target: Type.Optional(
+        StringEnum(["this_chat", "new_chat"] as const, {
+          description:
+            "this_chat (the default) continues this conversation. new_chat starts a new chat each time, in this chat's project if it's in one, with this chat's model.",
+        }),
+      ),
+    }),
+    execute: (_toolCallId, params) =>
+      answer(() =>
+        schedules.create({ ...scheduleInput(params), target: params.target }),
+      ),
+  });
+  const listSchedules = defineTool({
+    name: "list_schedules",
+    label: "List schedules",
+    description:
+      "Lists all of the user's schedules, from any chat, with their ids, and tells the current time in the user's time zone.",
+    promptSnippet: "List the user's schedules",
+    parameters: Type.Object({}),
+    execute: () => answer(() => schedules.list()),
+  });
+  const updateSchedule = defineTool({
+    name: "update_schedule",
+    label: "Update schedule",
+    description:
+      "Changes a schedule of the user's, from any chat: give its id and what to change. A new time (at, in_minutes or cron) replaces the old one. Pause or resume it with paused.",
+    promptSnippet: "Change or pause one of the user's schedules",
+    parameters: Type.Object({
+      id: Type.String({ description: "The schedule's id." }),
+      name: Type.Optional(Type.String()),
+      message: Type.Optional(Type.String()),
+      ...scheduleTime,
+      paused: Type.Optional(Type.Boolean()),
+    }),
+    execute: (_toolCallId, params) =>
+      answer(() =>
+        schedules.update(params.id, {
+          ...scheduleInput(params),
+          paused: params.paused,
+        }),
+      ),
+  });
+  const deleteSchedule = defineTool({
+    name: "delete_schedule",
+    label: "Delete schedule",
+    description:
+      "Deletes a schedule of the user's, from any chat. Chats it started stay.",
+    promptSnippet: "Delete one of the user's schedules",
+    parameters: Type.Object({
+      id: Type.String({ description: "The schedule's id." }),
+    }),
+    execute: (_toolCallId, { id }) => answer(() => schedules.delete(id)),
+  });
+  return {
+    name: "clnk-schedules",
+    factory: (pi) => {
+      pi.registerTool(scheduleMessage);
+      pi.registerTool(listSchedules);
+      pi.registerTool(updateSchedule);
+      pi.registerTool(deleteSchedule);
+    },
+  };
+}
+
 function chatInstructions(cwd: string, sandboxed: boolean): string {
   return [
     "You are running behind clnk, a chat app for Pi. Each chat has its own working directory:",
@@ -372,6 +552,7 @@ function chatInstructions(cwd: string, sandboxed: boolean): string {
     "The directory is scratch space and can be cleared between sessions. If files from earlier in this conversation are missing, tell the user they were lost instead of assuming they still exist.",
     `Files the user attaches to a message are saved in ${ATTACHMENTS_DIR}/ in your working directory, and listed in an <attachments> block at the end of the message. Images marked inline="true" are also included in the message itself. Treat the files as the user's, and leave them unchanged unless asked to change them.`,
     "To show the user an image file (PNG, JPEG, GIF or WebP) from your working directory, embed it in your reply with Markdown, e.g. ![A chart of the results](chart.png), with the path relative to your working directory. The user sees the image where you put it. You don't need to read an image to show it.",
+    'A user message that ends in a <scheduled id="…" name="…" due="…" /> tag was sent by one of the user\'s schedules, not typed by the user just now. They may not be watching: do what it asks without waiting for answers, and reply with what they need to know. The tag has the schedule\'s id, to change it with update_schedule.',
   ].join("\n");
 }
 
@@ -388,12 +569,36 @@ export function readTranscript(
 }
 
 export function transcriptFromEntries(entries: SessionEntry[]): ChatMessage[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const retried = new Set(
+    entries.flatMap(
+      (entry) => retriedReply(entry, (id) => byId.get(id))?.id ?? [],
+    ),
+  );
   const messages: ChatMessage[] = [];
   for (const entry of entries) {
+    if (retried.has(entry.id)) continue;
     const message = entryToMessage(entry);
     if (message) messages.push(message);
   }
   return messages;
+}
+
+/**
+ * The failed reply that a session entry leaves out of the model's context, if it does. Pi does so to
+ * send the request again, e.g. after a network error, and the transcript leaves the reply out too.
+ */
+export function retriedReply(
+  entry: SessionEntry,
+  getEntry: (id: string) => SessionEntry | undefined,
+): SessionMessageEntry | null {
+  if (entry.type !== "context_edit" || entry.replacement !== null) return null;
+  const target = getEntry(entry.targetId);
+  return target?.type === "message" &&
+    target.message.role === "assistant" &&
+    target.message.stopReason === "error"
+    ? target
+    : null;
 }
 
 function entryToMessage(entry: SessionEntry): ChatMessage | null {

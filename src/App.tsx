@@ -16,10 +16,11 @@ import {
   useModels,
   useProjects,
   useRoute,
+  useSchedules,
   useUser,
 } from "./lib/hooks";
 import { useChatNotifications } from "./lib/notifications";
-import { syncSettings } from "./lib/settings";
+import { deviceTimeZone, syncSettings, updateSettings } from "./lib/settings";
 import { useShareRouting } from "./lib/share";
 import { useUpdateCheck } from "./lib/updates";
 import styles from "./App.module.css";
@@ -106,12 +107,28 @@ function Shell({
     return () => client.close();
   }, [client]);
   useEffect(() => syncSettings(client), [client]);
+  // The backend needs the user's time zone for schedules. The first device to connect brings its own.
+  useEffect(
+    () =>
+      client.onMessage((msg) => {
+        if (msg.type === "settings" && !msg.settings.timeZone)
+          updateSettings({ timeZone: deviceTimeZone() });
+      }),
+    [client],
+  );
 
   const connection = useConnectionStatus(client);
   const user = useUser(client);
   const chats = useChats(client);
   const projects = useProjects(client);
   const models = useModels(client);
+  const schedules = useSchedules(client);
+  const scheduleProps = {
+    schedules,
+    chats,
+    projects,
+    models: models.models,
+  };
   const route = useRoute();
   useChatNotifications(client, route.name === "chat" ? route.chatId : null);
   useShareRouting(chats, projects);
@@ -137,6 +154,7 @@ function Shell({
         project={findProject(chat?.projectId)}
         chatsLoaded={chats !== null}
         models={models.models?.models ?? []}
+        schedules={scheduleProps}
         onMenu={openSidebar}
       />
     );
@@ -197,6 +215,7 @@ function Shell({
         open={settingsOpen}
         client={client}
         user={user}
+        schedules={scheduleProps}
         onClose={() => setSettingsOpen(false)}
         onLogOut={() => {
           // Logged out here whether or not the backend can be reached.
