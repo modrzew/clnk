@@ -36,7 +36,7 @@ import {
 } from "../shared/transcript";
 import { type App, startApp } from "./app";
 import { Db } from "./db";
-import type { McpHost, PiHost } from "./pi";
+import type { McpHost, PiHost, RetryPolicy } from "./pi";
 
 const MODEL: ModelRef = { provider: "faux", id: "faux-1" };
 
@@ -56,9 +56,13 @@ class KeptDb extends Db {
   }
 }
 
+/** Short waits, so that tests needn't wait long for Pi to retry. */
+const TEST_RETRY: RetryPolicy = { firstDelayMs: 10, maxDelayMs: 20 };
+
 async function createHost(
   dir: string,
   tokensPerSecond = 5000,
+  retry = TEST_RETRY,
 ): Promise<{ host: PiHost; faux: FauxProviderHandle }> {
   const modelRuntime = await ModelRuntime.create({
     authPath: join(dir, "auth.json"),
@@ -81,6 +85,7 @@ async function createHost(
       agentDir: join(dir, "agent"),
       extensions: false,
       mcp: null,
+      retry,
     },
     faux,
   };
@@ -96,11 +101,16 @@ async function setup(
     /** Connects MCP servers. */
     mcp?: McpHost;
     idleTimeoutMs?: number;
+    retry?: RetryPolicy;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "clnk-test-"));
   const dataDir = options.restartOf?.dataDir ?? join(dir, "data");
-  const { host, faux } = await createHost(dir, options.tokensPerSecond);
+  const { host, faux } = await createHost(
+    dir,
+    options.tokensPerSecond,
+    options.retry,
+  );
   host.mcp = options.mcp ?? null;
   // Committing to a database on disk syncs it, which takes ~10ms a time on some filesystems.
   const db = options.restartOf
@@ -782,6 +792,113 @@ describe("backend", () => {
     await client.waitForStatus(chatId, "idle");
     await Bun.sleep(20);
     expect(finished()).toHaveLength(2);
+  });
+
+  test("retries a failed request until it gets through, leaving the failed attempts out", async () => {
+    const setupResult = await setup({ idleTimeoutMs: 60_000 });
+    const { faux, api, stop } = setupResult;
+    faux.setResponses([fauxAssistantMessage("Hello!")]);
+    const { client, chatId } = await startChat(setupResult);
+    // Pi saves its settings on switching models, which must keep clnk's retries.
+    await api(
+      `/api/chats/${chatId}`,
+      patch({ model: { provider: "faux", id: "faux-2" } }),
+    );
+
+    // More failures than Pi retries by default.
+    const attempts: number[] = [];
+    const attempt = (reply: ReturnType<typeof fauxAssistantMessage>) => () => {
+      attempts.push(Date.now());
+      return reply;
+    };
+    const unreachable = fauxAssistantMessage("", {
+      stopReason: "error",
+      errorMessage: "Connection error.",
+    });
+    faux.setResponses([
+      ...Array.from({ length: 6 }, () => attempt(unreachable)),
+      attempt(fauxAssistantMessage("Back again.")),
+    ]);
+    await api(`/api/chats/${chatId}/messages`, post({ message: "Again" }));
+    await waitForReply(client, chatId, "Back again.");
+
+    expect(texts(client.transcript(chatId))).toEqual([
+      "Hi",
+      "Hello!",
+      "Again",
+      "Back again.",
+    ]);
+    expect(roles(client.transcript(chatId))).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    expect(client.transcript(chatId).retry).toBeNull();
+    const retries = client.received.flatMap((msg) =>
+      msg.type === "retry" && msg.retry ? [msg.retry.error] : [],
+    );
+    expect(retries).toEqual(Array(6).fill("Connection error."));
+
+    // Twice as long each time, up to the longest wait: 10, 20, 20, 20, 20 and 20 ms.
+    expect(attempts).toHaveLength(7);
+    const waits = attempts
+      .slice(1)
+      .map((time, index) => time - attempts[index]);
+    waits.forEach((wait, index) =>
+      expect(wait).toBeGreaterThanOrEqual(index === 0 ? 9 : 19),
+    );
+    // Without the longest wait, they'd add up to 630 ms.
+    expect(attempts[6] - attempts[0]).toBeLessThan(400);
+
+    // The session file has the failed attempts, but the transcript leaves them out after a restart too.
+    await stop();
+    const restarted = await setup({ restartOf: setupResult });
+    const reconnected = await restarted.connect();
+    reconnected.send({ type: "subscribe", chatId });
+    await reconnected.waitFor(() => reconnected.transcript(chatId).loaded);
+    expect(reconnected.transcript(chatId).messages).toEqual(
+      client.transcript(chatId).messages,
+    );
+  });
+
+  test("stopping a chat that waits to retry ends the run", async () => {
+    const { connect, faux, api } = await setup({
+      retry: { firstDelayMs: 60_000, maxDelayMs: 60_000 },
+    });
+    faux.setResponses([
+      fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "Connection error.",
+      }),
+    ]);
+    const client = await connect();
+    const { body } = await api(
+      "/api/chats",
+      post({ model: MODEL, message: "Hi" }),
+    );
+    const chatId = body.chat.id as string;
+    client.send({ type: "subscribe", chatId });
+    // Pi announces the retry just before it leaves the failed reply out.
+    await client.waitFor(
+      () =>
+        client.transcript(chatId).retry !== null &&
+        client.transcript(chatId).messages.length === 1,
+    );
+    expect(client.transcript(chatId).retry?.error).toBe("Connection error.");
+    expect(client.transcript(chatId).retry?.at).toBeGreaterThan(
+      Date.now() + 50_000,
+    );
+    expect(roles(client.transcript(chatId))).toEqual(["user"]);
+    expect(client.chats.get(chatId)?.status).toBe("running");
+
+    await api(`/api/chats/${chatId}/abort`, post({}));
+    await client.waitForStatus(chatId, "idle");
+    expect(client.transcript(chatId).retry).toBeNull();
+    expect(roles(client.transcript(chatId))).toEqual(["user"]);
+    expect(client.received.some((msg) => msg.type === "chat_finished")).toBe(
+      false,
+    );
   });
 
   test("switches the chat's model and reports how full the context is", async () => {

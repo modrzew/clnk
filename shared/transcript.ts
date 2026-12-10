@@ -2,6 +2,7 @@ import type {
   AssistantContent,
   AssistantMessage,
   ChatMessage,
+  PendingRetry,
   ServerMessage,
 } from "./protocol";
 
@@ -18,6 +19,8 @@ export interface TranscriptState {
   queued: string[];
   /** What Pi is doing besides responding, e.g. compacting the context. */
   activity: string | null;
+  /** Set while Pi waits to retry a failed model request. A new reply starting ends the wait. */
+  retry: PendingRetry | null;
   /** Last run failure that has no assistant message to show it in. */
   error: string | null;
 }
@@ -29,6 +32,7 @@ export const emptyTranscript: TranscriptState = {
   toolOutput: {},
   queued: [],
   activity: null,
+  retry: null,
   error: null,
 };
 
@@ -46,6 +50,7 @@ export function applyServerMessage(
         toolOutput: msg.toolOutput,
         queued: msg.queued,
         activity: msg.activity,
+        retry: msg.retry,
         error: null,
       };
     case "message": {
@@ -61,8 +66,16 @@ export function applyServerMessage(
         error: message.role === "user" ? null : state.error,
       };
     }
+    case "message_removed":
+      return {
+        ...state,
+        messages: state.messages.filter(
+          (message) =>
+            message.role !== "assistant" || message.timestamp !== msg.timestamp,
+        ),
+      };
     case "stream_start":
-      return { ...state, streaming: msg.message };
+      return { ...state, streaming: msg.message, retry: null };
     case "stream_block":
       return updateBlock(state, msg.index, () => msg.block);
     case "stream_delta":
@@ -87,8 +100,16 @@ export function applyServerMessage(
       return { ...state, queued: msg.queued };
     case "activity":
       return { ...state, activity: msg.activity };
+    case "retry":
+      return { ...state, retry: msg.retry };
     case "run_error":
-      return { ...state, streaming: null, activity: null, error: msg.error };
+      return {
+        ...state,
+        streaming: null,
+        activity: null,
+        retry: null,
+        error: msg.error,
+      };
     default:
       return state;
   }

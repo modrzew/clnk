@@ -42,6 +42,7 @@ import {
   type PiHost,
   type ProjectHooks,
   readTranscript,
+  retriedReply,
   toChatMessage,
   transcriptFromEntries,
 } from "./pi";
@@ -618,15 +619,31 @@ export class ChatService {
         this.refreshContext(chatId, runtime);
         break;
       case "auto_retry_start":
-        this.setActivity(
+      case "summarization_retry_scheduled":
+        this.emit(chatId, runtime, {
+          type: "retry",
           chatId,
-          runtime,
-          `Retrying after an error (attempt ${event.attempt} of ${event.maxAttempts})…`,
-        );
+          retry: { error: event.errorMessage, at: Date.now() + event.delayMs },
+        });
         break;
       case "auto_retry_end":
-        this.setActivity(chatId, runtime, null);
+      case "summarization_retry_attempt_start":
+      case "summarization_retry_finished":
+        if (runtime.transcript.retry)
+          this.emit(chatId, runtime, { type: "retry", chatId, retry: null });
         break;
+      case "entry_appended": {
+        const reply = retriedReply(event.entry, (id) =>
+          runtime.session.sessionManager.getEntry(id),
+        );
+        if (reply)
+          this.emit(chatId, runtime, {
+            type: "message_removed",
+            chatId,
+            timestamp: reply.message.timestamp,
+          });
+        break;
+      }
       case "session_info_changed":
         // Set by extensions that name sessions.
         if (event.name) {
@@ -775,6 +792,7 @@ export class ChatService {
       toolOutput: transcript.toolOutput,
       queued: transcript.queued,
       activity: transcript.activity,
+      retry: transcript.retry,
     };
   }
 

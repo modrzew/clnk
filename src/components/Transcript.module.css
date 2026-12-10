@@ -222,6 +222,23 @@
   color: var(--text-muted);
 }
 
+.retryNote {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Proxies can answer with a whole error page. */
+.retryError {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
 .thinkingBody {
   margin-top: 6px;
   padding-left: 12px;

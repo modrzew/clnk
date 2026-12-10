@@ -29,3 +29,9 @@ export function formatTime(timestamp: number): string {
     minute: "2-digit",
   });
 }
+
+/** A countdown in minutes and seconds, e.g. 4:05. */
+export function formatCountdown(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
