@@ -35,6 +35,10 @@ export function McpServerDialog({
   );
   const [url, setUrl] = useState(http?.url ?? "");
   const [headers, setHeaders] = useState(pairs(http?.headers));
+  const [clientId, setClientId] = useState(http?.oauth?.clientId ?? "");
+  const [clientSecret, setClientSecret] = useState(
+    http?.oauth?.clientSecret ?? "",
+  );
   const [command, setCommand] = useState(stdio?.command ?? "");
   const [args, setArgs] = useState(stdio?.args?.join("\n") ?? "");
   const [env, setEnv] = useState(pairs(stdio?.env));
@@ -52,7 +56,14 @@ export function McpServerDialog({
       enabled,
       ...(config?.exposure && { exposure: config.exposure }),
     };
-    if (kind === "url") return { ...base, url, headers: record(headers) };
+    if (kind === "url")
+      return {
+        ...base,
+        url,
+        headers: record(headers),
+        // Empty values are left out by the backend.
+        oauth: { clientId, clientSecret },
+      };
     const list = args
       .split("\n")
       .map((arg) => arg.trim())
@@ -150,6 +161,31 @@ export function McpServerDialog({
               pairs={headers}
               onChange={setHeaders}
             />
+            <div className={styles.field}>
+              <span className={styles.label}>OAuth client</span>
+              <span className={styles.hint}>
+                Only for servers that don't support dynamic client registration,
+                like Google Tasks. Leave both empty to sign in without them.
+              </span>
+              <input
+                type="text"
+                aria-label="Client ID"
+                placeholder="Client ID"
+                value={clientId}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setClientId(event.target.value)}
+              />
+              <input
+                type="text"
+                aria-label="Client Secret"
+                placeholder="Client Secret"
+                value={clientSecret}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setClientSecret(event.target.value)}
+              />
+            </div>
           </>
         ) : (
           <>

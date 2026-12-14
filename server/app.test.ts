@@ -444,6 +444,8 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 5000) {
 function startMcpServer({ oauth = false } = {}) {
   /** Methods of the JSON-RPC requests and notifications it got. */
   const methods: string[] = [];
+  /** The forms of its token requests. */
+  const tokenForms: URLSearchParams[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -488,7 +490,10 @@ function startMcpServer({ oauth = false } = {}) {
             response_types_supported: ["code"],
             grant_types_supported: ["authorization_code", "refresh_token"],
             code_challenge_methods_supported: ["S256"],
-            token_endpoint_auth_methods_supported: ["none"],
+            token_endpoint_auth_methods_supported: [
+              "none",
+              "client_secret_post",
+            ],
           });
         case "/register":
           return Response.json(
@@ -497,6 +502,7 @@ function startMcpServer({ oauth = false } = {}) {
           );
         case "/token": {
           const form = new URLSearchParams(await req.text());
+          tokenForms.push(form);
           if (form.get("code") !== "code-1" || !form.get("code_verifier"))
             return Response.json({ error: "invalid_grant" }, { status: 400 });
           return Response.json({
@@ -515,6 +521,7 @@ function startMcpServer({ oauth = false } = {}) {
     origin: server.url.origin,
     url: `${server.url.origin}/mcp`,
     methods,
+    tokenForms,
   };
 }
 
@@ -2192,6 +2199,52 @@ describe("MCP servers", () => {
     expect(await signedInTo(alice)).toEqual([
       ["tracker", false],
       ["mail", true],
+    ]);
+  });
+
+  test("signs in to a server with a registered OAuth client", async () => {
+    const mcp = startMcpServer({ oauth: true });
+    const alice = await setup({
+      mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
+      idleTimeoutMs: 60_000,
+    });
+    // The secret has a `$` and a `!`, which a user's own values never resolve.
+    const config = {
+      url: mcp.url,
+      exposure: "direct" as const,
+      oauth: { clientId: "my-client", clientSecret: "p@ss$word!" },
+    };
+    const created = await alice.api(
+      "/api/mcp/servers",
+      post({ name: "tasks", config }),
+    );
+    expect(created.status).toBe(201);
+    expect(created.body.server.config).toEqual(config);
+
+    // The configured client is used as is: no dynamic client registration.
+    const started = await alice.api("/api/mcp/servers/tasks/login", post({}));
+    const authorization = new URL(started.body.authorizationUrl);
+    expect(authorization.searchParams.get("client_id")).toBe("my-client");
+
+    expect((await signIn(alice.api, "tasks")).status).toBe(200);
+    expect((await alice.api("/api/mcp")).body.servers).toEqual([
+      expect.objectContaining({ name: "tasks", signedIn: true }),
+    ]);
+    // The secret goes with the token request, taken literally.
+    const token = mcp.tokenForms.at(-1);
+    expect(token?.get("client_id")).toBe("my-client");
+    expect(token?.get("client_secret")).toBe("p@ss$word!");
+
+    // The chat connects with the sign-in, from the config Pi is given.
+    alice.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("mcp__tasks__echo", { text: "hi" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("Done"),
+    ]);
+    const chat = await startChat(alice, "Check tasks");
+    expect(toolResults(chat.client, chat.chatId)).toEqual([
+      ["mcp__tasks__echo", false, "echo: hi"],
     ]);
   });
 });
