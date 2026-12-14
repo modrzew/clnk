@@ -229,7 +229,21 @@ interface McpServerConfigBase {
 export interface McpHttpServerConfig extends McpServerConfigBase {
   url: string;
   headers?: Record<string, string>;
+  /**
+   * For a server that doesn't support dynamic client registration: a registered OAuth client.
+   * Values are taken literally.
+   */
+  oauth?: McpOAuthConfig;
 }
+
+/**
+ * The credentials of a registered OAuth client. Without them, signing in registers a client with the
+ * server's authorization server, which not all servers support.
+ */
+export type McpOAuthConfig = {
+  clientId?: string;
+  clientSecret?: string;
+};
 
 /** A command the backend runs, once for every chat with a loaded Pi session. */
 export interface McpStdioServerConfig extends McpServerConfigBase {

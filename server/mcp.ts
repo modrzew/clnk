@@ -15,6 +15,7 @@ import {
 import packageJson from "../package.json";
 import type {
   McpHttpServerConfig,
+  McpOAuthConfig,
   McpServerConfig,
   McpServerInfo,
 } from "../shared/protocol";
@@ -54,10 +55,12 @@ interface ServerEntry {
 
 interface OAuthTarget {
   url: string;
-  /** The `oauth` settings of a global server in mcp.json. */
+  /** The `oauth` settings of the server: from mcp.json for global ones, from the user's config otherwise. */
   settings: Record<string, unknown>;
   /** Credentials go in headers, so the server isn't expected to ask to sign in. */
   hasHeaders: boolean;
+  /** Whether the settings can reference the environment, as mcp.json values do. A user's own are literal. */
+  resolves: boolean;
 }
 
 /** OAuth client settings, as Pi reads them from mcp.json. */
@@ -183,7 +186,7 @@ export class McpService {
    */
   async startSignIn(userId: string, name: string): Promise<string | null> {
     const { global, oauth } = this.oauthTarget(userId, name);
-    const settings = oauthSettings(name, oauth.settings);
+    const settings = oauthSettings(name, oauth);
     const store = this.credentials(userId, global).forServer(name, oauth.url);
     // Like Pi's own sign-in, minus the callback server.
     const stored = await store.load();
@@ -330,8 +333,9 @@ export class McpService {
           "url" in config && usesOAuth(config.headers)
             ? {
                 url: config.url,
-                settings: {},
+                settings: config.oauth ?? {},
                 hasHeaders: Object.keys(config.headers ?? {}).length > 0,
+                resolves: false,
               }
             : null,
         hidden: globalNames.has(namespace(name)),
@@ -505,6 +509,7 @@ function readGlobalServers(agentDir: string): ServerEntry[] {
               url,
               settings: isRecord(entry.oauth) ? entry.oauth : {},
               hasHeaders: isRecord(headers) && Object.keys(headers).length > 0,
+              resolves: true,
             }
           : null,
         hidden: false,
@@ -540,10 +545,8 @@ async function connectsWithout(url: string): Promise<boolean> {
   }
 }
 
-function oauthSettings(
-  name: string,
-  oauth: Record<string, unknown>,
-): OAuthSettings {
+function oauthSettings(name: string, target: OAuthTarget): OAuthSettings {
+  const oauth = target.settings;
   const string = (key: string) =>
     typeof oauth[key] === "string" ? oauth[key] : undefined;
   if (oauth.clientRegistration === "cimd")
@@ -555,9 +558,10 @@ function oauthSettings(
   const metadataUrl = string("authServerMetadataUrl");
   return {
     clientId: string("clientId"),
+    // Only mcp.json values can reference the environment; a user's own are literal.
     clientSecret:
-      secret === undefined
-        ? undefined
+      secret === undefined || !target.resolves
+        ? secret
         : resolveValue(secret, `oauth.clientSecret of ${name}`),
     callbackPort:
       typeof oauth.callbackPort === "number" ? oauth.callbackPort : undefined,
@@ -724,7 +728,13 @@ function parseConfig(value: unknown): McpServerConfig {
     const headers = parseValues(value.headers, "headers", HEADER_NAME);
     if (headers && Object.values(headers).some((v) => /[\r\n]/.test(v)))
       throw invalid("Header values can't span lines");
-    return { url: trimmed, ...(headers && { headers }), ...base };
+    const oauth = parseOAuth(value.oauth);
+    return {
+      url: trimmed,
+      ...(headers && { headers }),
+      ...(oauth && { oauth }),
+      ...base,
+    };
   }
   if (typeof command !== "string" || !command.trim())
     throw invalid("The command is empty");
@@ -740,6 +750,22 @@ function parseConfig(value: unknown): McpServerConfig {
     ...(env && { env }),
     ...base,
   };
+}
+
+/** The registered OAuth client of a server, if it configures one. Values are taken literally. */
+function parseOAuth(value: unknown): McpOAuthConfig | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw invalid("oauth must be an object");
+  const { clientId, clientSecret } = value;
+  if (clientId !== undefined && typeof clientId !== "string")
+    throw invalid("oauth.clientId must be a string");
+  if (clientSecret !== undefined && typeof clientSecret !== "string")
+    throw invalid("oauth.clientSecret must be a string");
+  const id = clientId?.trim();
+  const oauth: McpOAuthConfig = {};
+  if (id) oauth.clientId = id;
+  if (clientSecret) oauth.clientSecret = clientSecret;
+  return Object.keys(oauth).length ? oauth : undefined;
 }
 
 function parseValues(
@@ -770,10 +796,21 @@ function serverName(name: string): string {
 
 /** The config as Pi takes it. Values it would read as `${NAME}` or `!command` are escaped. */
 function piConfig(config: McpServerConfig): McpServerConfig {
-  if ("url" in config)
-    return config.headers
-      ? { ...config, headers: mapValues(config.headers, literal) }
-      : config;
+  if ("url" in config) {
+    let http: McpHttpServerConfig = config;
+    if (http.headers)
+      http = { ...http, headers: mapValues(http.headers, literal) };
+    // Pi resolves oauth.clientSecret the same way, so it's escaped like headers.
+    if (http.oauth?.clientSecret)
+      http = {
+        ...http,
+        oauth: {
+          ...http.oauth,
+          clientSecret: literal(http.oauth.clientSecret),
+        },
+      };
+    return http;
+  }
   return config.env
     ? { ...config, env: mapValues(config.env, literal) }
     : config;
