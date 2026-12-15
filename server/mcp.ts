@@ -372,6 +372,9 @@ export class McpService {
   ): Promise<boolean | null> {
     if (!oauth) return null;
     if (this.credentials(userId, global).tokens(name, oauth.url)) return true;
+    // A registered client is there to sign in with. The server isn't asked: some, like Google's,
+    // connect and list their tools without signing in, and ask for it only once a tool is called.
+    if (oauth.settings.clientId) return false;
     if (oauth.hasHeaders) return null;
     return (await this.asksToSignIn(oauth.url)) ? false : null;
   }

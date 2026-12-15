@@ -439,9 +439,10 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 5000) {
 
 /**
  * An MCP server over streamable HTTP at /mcp, with an `echo` tool. With `oauth`, it takes requests
- * with the token its authorization server hands out for the code `code-1` only.
+ * with the token its authorization server hands out for the code `code-1` only. With `"tools"`, only
+ * tool calls need it, like Google's servers.
  */
-function startMcpServer({ oauth = false } = {}) {
+function startMcpServer({ oauth = false }: { oauth?: boolean | "tools" } = {}) {
   /** Methods of the JSON-RPC requests and notifications it got. */
   const methods: string[] = [];
   /** The forms of its token requests. */
@@ -454,19 +455,24 @@ function startMcpServer({ oauth = false } = {}) {
       const { origin } = url;
       switch (url.pathname) {
         case "/mcp": {
-          if (oauth && req.headers.get("Authorization") !== "Bearer token-1")
-            return new Response("Sign in first", {
+          const signInFirst = () =>
+            new Response("Sign in first", {
               status: 401,
               headers: {
                 "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
               },
             });
+          const signedIn =
+            req.headers.get("Authorization") === "Bearer token-1";
+          if (oauth === true && !signedIn) return signInFirst();
           if (req.method !== "POST") return new Response(null, { status: 405 });
           const message = (await req.json()) as {
             id?: number;
             method: string;
             params: any;
           };
+          if (oauth === "tools" && message.method === "tools/call" && !signedIn)
+            return signInFirst();
           methods.push(message.method);
           if (message.id === undefined)
             return new Response(null, { status: 202 });
@@ -2203,7 +2209,7 @@ describe("MCP servers", () => {
   });
 
   test("signs in to a server with a registered OAuth client", async () => {
-    const mcp = startMcpServer({ oauth: true });
+    const mcp = startMcpServer({ oauth: "tools" });
     const alice = await setup({
       mcp: { loadConfig: () => ({ servers: [], errors: [] }) },
       idleTimeoutMs: 60_000,
@@ -2220,6 +2226,8 @@ describe("MCP servers", () => {
     );
     expect(created.status).toBe(201);
     expect(created.body.server.config).toEqual(config);
+    // It asks to sign in, though it connects without: only its tool calls need it.
+    expect(created.body.server.signedIn).toBe(false);
 
     // The configured client is used as is: no dynamic client registration.
     const started = await alice.api("/api/mcp/servers/tasks/login", post({}));
