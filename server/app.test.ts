@@ -1793,7 +1793,7 @@ describe("accounts", () => {
     );
     expect((await api("/api/chats")).status).toBe(200);
     expect(client.closeCode).toBeNull();
-    expect(login(app, "alice")).rejects.toThrow();
+    await expect(login(app, "alice")).rejects.toThrow();
     await login(app, "alice", "better");
   });
 
