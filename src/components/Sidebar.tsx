@@ -1,4 +1,10 @@
-import { type MouseEvent, useState } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  useEffect,
+  useState,
+} from "react";
 import {
   LuArchive,
   LuArchiveRestore,
@@ -37,6 +43,16 @@ interface SidebarProps {
   onOpenUpdate: () => void;
 }
 
+const WIDTH_KEY = "clnk.sidebarWidth";
+const WIDTH = { min: 200, max: 420, initial: 272 };
+
+function loadWidth(): number {
+  const saved = Number(localStorage.getItem(WIDTH_KEY));
+  return Number.isFinite(saved)
+    ? Math.min(WIDTH.max, Math.max(WIDTH.min, saved))
+    : WIDTH.initial;
+}
+
 const CONNECTION_LABEL: Record<ConnectionStatus, string> = {
   connecting: "Connecting…",
   open: "Connected",
@@ -65,6 +81,13 @@ export function Sidebar({
   updateVersion,
   onOpenUpdate,
 }: SidebarProps) {
+  const [width, setWidth] = useState(loadWidth);
+  useEffect(() => {
+    document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
+  }, [width]);
+  const changeWidth = (next: number) =>
+    setWidth(Math.min(WIDTH.max, Math.max(WIDTH.min, next)));
+
   const [showArchived, setShowArchived] = useState(false);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const activeChatId = route.name === "chat" ? route.chatId : null;
@@ -274,6 +297,7 @@ export function Sidebar({
             </button>
           </div>
         )}
+        <ResizeHandle width={width} onWidth={changeWidth} />
         <div className={styles.footer}>
           <span
             className={cx(styles.connection, CONNECTION_CLASS[connection])}
@@ -287,5 +311,48 @@ export function Sidebar({
         </div>
       </nav>
     </>
+  );
+}
+
+/** The sidebar's edge, which sets its width when dragged, or with the arrow keys. */
+function ResizeHandle({
+  width,
+  onWidth,
+}: {
+  width: number;
+  onWidth: (width: number) => void;
+}) {
+  function onPointerMove(event: PointerEvent<HTMLDivElement>) {
+    const handle = event.currentTarget;
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    onWidth(event.clientX);
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    onWidth(width + direction * 8);
+  }
+
+  return (
+    <div
+      className={styles.handle}
+      role="separator"
+      aria-label="Resize the sidebar"
+      aria-orientation="vertical"
+      aria-valuenow={Math.round(width)}
+      aria-valuemin={WIDTH.min}
+      aria-valuemax={WIDTH.max}
+      tabIndex={0}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        // Or dragging selects text.
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={onPointerMove}
+      onKeyDown={onKeyDown}
+    />
   );
 }

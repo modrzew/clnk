@@ -1,4 +1,5 @@
 .sidebar {
+  position: relative;
   width: var(--sidebar-width);
   flex-shrink: 0;
   display: flex;
@@ -227,6 +228,26 @@
   background: var(--danger);
 }
 
+/* Wider than the line it's on, to be easy to grab. */
+.handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -5px;
+  z-index: 1;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.handle:hover,
+.handle:active,
+.handle:focus-visible {
+  outline: none;
+  background: linear-gradient(var(--accent), var(--accent)) center / 2px 100%
+    no-repeat;
+}
+
 .backdrop {
   display: none;
 }
@@ -245,6 +266,11 @@
 
   .sidebar.open {
     transform: none;
+  }
+
+  /* The drawer's width is the device's, not dragged. */
+  .handle {
+    display: none;
   }
 
   .backdrop {
