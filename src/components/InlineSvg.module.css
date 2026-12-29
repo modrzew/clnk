@@ -1,0 +1,11 @@
+.svg {
+  margin: 0 0 0.8em;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.svg svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
