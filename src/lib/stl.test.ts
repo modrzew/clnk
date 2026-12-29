@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BufferGeometry } from "three";
-import { parseStl } from "./stl";
+import { parseStl, splitParts } from "./stl";
 
 type Triangle = [normal: number[], vertices: number[][]];
 
@@ -142,6 +142,14 @@ function expectNormals(geometry: BufferGeometry): void {
   }
 }
 
+/** The same triangles, moved so they don't touch the originals. */
+function moved(triangles: Triangle[], dx: number): Triangle[] {
+  return triangles.map(
+    ([normal, vertices]) =>
+      [normal, vertices.map(([x, y, z]) => [x + dx, y, z])] as Triangle,
+  );
+}
+
 function ascii(triangles: Triangle[]): ArrayBuffer {
   // Long enough that STLLoader's binary check doesn't read past the end.
   const name = "x".repeat(90);
@@ -177,6 +185,19 @@ describe("parseStl", () => {
 
   test("replaces zero normals in an ASCII STL with flat ones from the winding", () => {
     expectNormals(parseStl(ascii(zeroed(CUBE))));
+  });
+
+  test("keeps a model whose triangles share vertices in one part", () => {
+    expect(splitParts(parseStl(binary(CUBE)))).toHaveLength(1);
+  });
+
+  test("splits a model into the parts that don't touch", () => {
+    const parts = splitParts(parseStl(binary([...CUBE, ...moved(CUBE, 2)])));
+    expect(parts).toHaveLength(2);
+    expect(parts.map((part) => part.boundingBox!.min.x)).toEqual([0, 2]);
+    expect(
+      parts.every((part) => part.getAttribute("position").count === 36),
+    ).toBe(true);
   });
 
   test("rejects a file with no triangles", () => {

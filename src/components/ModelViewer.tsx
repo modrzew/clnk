@@ -12,17 +12,20 @@ import {
   LineSegments,
   MOUSE,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   OrthographicCamera,
+  Plane,
+  Raycaster,
   Scene,
   Sphere,
+  Vector2,
   Vector3,
   WebGLRenderer,
-  type BufferGeometry,
 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { parseModel, type ModelPart } from "../lib/model";
 import { onSettingsChange } from "../lib/settings";
-import { parseStl } from "../lib/stl";
 import type { ViewerProps } from "../lib/viewers";
 import { Button } from "./Button";
 import { Spinner } from "./Spinner";
@@ -51,6 +54,22 @@ const MENU: readonly [ModelView, string][] = [
   ["right", "Right"],
 ];
 
+/** The axis a section plane is perpendicular to; the half behind it is cut away. */
+type Section = "x" | "y" | "z";
+
+const SECTION_MENU: readonly [Section | "off", string][] = [
+  ["off", "Off"],
+  ["x", "Cut across X"],
+  ["y", "Cut across Y"],
+  ["z", "Cut across Z"],
+];
+
+const SECTION_AXES: Record<Section, readonly [number, number, number]> = {
+  x: [1, 0, 0],
+  y: [0, 1, 0],
+  z: [0, 0, 1],
+};
+
 const CREASE_DEGREES = 25;
 /** Finding creases takes seconds on more, such as a sculpture's scan. */
 const MAX_CREASED_TRIANGLES = 300_000;
@@ -58,6 +77,19 @@ const FIT_MARGIN = 1.15;
 /** How many times larger or smaller a new model gets before the view is fitted to it again. */
 const REFIT_GROWTH = 3;
 const MODEL_COLOR = 0x9aa7b5;
+/** What each part of a model gets in turn, so its pieces read as separate things. */
+const PART_COLORS = [
+  0x4f83c4, 0xd08a3c, 0x59a06a, 0xc25c5c, 0x8a6bc4, 0x3fa0a0, 0xbda23e,
+  0xa8688f,
+];
+/** How much a part under the pointer glows, in its own colour. */
+const HIGHLIGHT = 0.45;
+
+interface Part {
+  mesh: Mesh;
+  edges: LineSegments | null;
+  material: MeshStandardMaterial;
+}
 
 interface Colors {
   background: string;
@@ -83,6 +115,8 @@ class ModelScene {
   private readonly bounds = new Box3();
   private readonly sphere = new Sphere(new Vector3(), 1);
   private readonly observer: ResizeObserver;
+  private readonly ray = new Raycaster();
+  private readonly pointer = new Vector2();
   private readonly onMiddleDown = (event: MouseEvent) => {
     // Windows otherwise starts scrolling whatever around the frame can.
     if (event.button === 1) event.preventDefault();
@@ -91,12 +125,17 @@ class ModelScene {
   private hasModel = false;
   private colors: Colors | null = null;
   private grid: GridHelper | null = null;
-  private edges: LineSegments | null = null;
+  private parts: Part[] = [];
+  private section: Section | "off" = "off";
+  private hovered = -1;
+  private pickAt: { x: number; y: number } | null = null;
+  private pickFrame = 0;
   private frameRequested = false;
 
   constructor(private readonly container: HTMLElement) {
     const canvas = this.renderer.domElement;
     container.append(canvas);
+    this.renderer.localClippingEnabled = true;
     this.camera.up.set(0, 0, 1);
     const headlight = new DirectionalLight(0xffffff, 1.6);
     headlight.position.set(0.4, 0.6, 1);
@@ -111,6 +150,9 @@ class ModelScene {
     this.controls.zoomToCursor = true;
     this.controls.mouseButtons.MIDDLE = MOUSE.PAN;
     canvas.addEventListener("mousedown", this.onMiddleDown);
+    canvas.addEventListener("pointermove", this.onPointerMove);
+    canvas.addEventListener("pointerdown", this.onPointerDown);
+    canvas.addEventListener("pointerleave", this.onPointerLeave);
     // Phones drop the context of an app in the background, which leaves the canvas blank until it's drawn again.
     canvas.addEventListener("webglcontextrestored", this.requestFrame);
     this.controls.addEventListener("change", this.requestFrame);
@@ -122,24 +164,57 @@ class ModelScene {
     this.colors = colors;
     this.scene.background = new Color(colors.background);
     if (this.grid) this.grid.material.color.set(colors.border);
-    if (this.edges)
-      (this.edges.material as LineBasicMaterial).color.copy(
-        new Color(colors.background).lerp(new Color(0x000000), 0.5),
-      );
+    for (const { edges } of this.parts)
+      if (edges)
+        (edges.material as LineBasicMaterial).color.copy(
+          new Color(colors.background).lerp(new Color(0x000000), 0.5),
+        );
     this.requestFrame();
   }
 
-  setModel(geometry: BufferGeometry): void {
+  /** Draws the model and returns what its parts are called, for the parts menu. */
+  setModel(parts: ModelPart[]): string[] {
     const first = !this.hasModel;
     this.hasModel = true;
-    geometry.computeBoundingBox();
-    this.bounds.copy(geometry.boundingBox!);
-    geometry.computeBoundingSphere();
-    this.sphere.copy(geometry.boundingSphere!);
-    this.draw(geometry);
+    this.bounds.makeEmpty();
+    for (const { geometry } of parts) {
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+      this.bounds.union(geometry.boundingBox!);
+    }
+    // The sphere of the whole, from the spheres of its parts.
+    const center = this.bounds.getCenter(new Vector3());
+    this.sphere.set(
+      center,
+      Math.max(
+        ...parts.map(({ geometry }) => {
+          const sphere = geometry.boundingSphere!;
+          return center.distanceTo(sphere.center) + sphere.radius;
+        }),
+      ),
+    );
+    this.draw(parts);
     const growth = this.sphere.radius / this.fittedRadius;
     if (first || growth > REFIT_GROWTH || growth < 1 / REFIT_GROWTH)
       this.look("fit");
+    return parts.map((part) => part.name);
+  }
+
+  /** Cuts the model open along an axis, so how its parts fit together shows. */
+  setSection(section: Section | "off"): void {
+    this.section = section;
+    this.applySection();
+    this.requestFrame();
+  }
+
+  /** Shows every part, or just the one at `index`. */
+  setPart(index: number | null): void {
+    this.highlight(-1);
+    this.parts.forEach((part, i) => {
+      part.mesh.visible = index === null || index === i;
+      if (part.edges) part.edges.visible = part.mesh.visible;
+    });
+    this.requestFrame();
   }
 
   look(view: ModelView): void {
@@ -160,11 +235,15 @@ class ModelScene {
   }
 
   dispose(): void {
+    cancelAnimationFrame(this.pickFrame);
     this.observer.disconnect();
     this.controls.removeEventListener("change", this.requestFrame);
     this.controls.dispose();
     const canvas = this.renderer.domElement;
     canvas.removeEventListener("mousedown", this.onMiddleDown);
+    canvas.removeEventListener("pointermove", this.onPointerMove);
+    canvas.removeEventListener("pointerdown", this.onPointerDown);
+    canvas.removeEventListener("pointerleave", this.onPointerLeave);
     canvas.removeEventListener("webglcontextrestored", this.requestFrame);
     disposeChildren(this.drawn);
     this.renderer.dispose();
@@ -173,38 +252,118 @@ class ModelScene {
     canvas.remove();
   }
 
-  private draw(geometry: BufferGeometry): void {
+  private draw(parts: ModelPart[]): void {
     disposeChildren(this.drawn);
     this.grid = null;
-    this.edges = null;
-    this.drawn.add(
-      new Mesh(
-        geometry,
-        new MeshStandardMaterial({
-          color: MODEL_COLOR,
-          roughness: 0.75,
-          metalness: 0.05,
-          side: DoubleSide,
-          // Leaves the edges drawn on the surface in front of it.
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
-        }),
-      ),
-    );
-    if (geometry.getAttribute("position").count / 3 <= MAX_CREASED_TRIANGLES) {
-      const color = new Color(this.colors?.background ?? "#000000").lerp(
-        new Color(0x000000),
-        0.5,
-      );
-      this.edges = new LineSegments(
-        new EdgesGeometry(geometry, CREASE_DEGREES),
-        new LineBasicMaterial({ color }),
-      );
-      this.drawn.add(this.edges);
-    }
+    this.hovered = -1;
+    this.parts = parts.map((part, index) => {
+      const { geometry } = part;
+      const material = materialFor(part, index, parts.length);
+      const mesh = new Mesh(geometry, material);
+      this.drawn.add(mesh);
+      let edges: LineSegments | null = null;
+      if (
+        geometry.getAttribute("position").count / 3 <=
+        MAX_CREASED_TRIANGLES
+      ) {
+        const color = new Color(this.colors?.background ?? "#000000").lerp(
+          new Color(0x000000),
+          0.5,
+        );
+        edges = new LineSegments(
+          new EdgesGeometry(geometry, CREASE_DEGREES),
+          new LineBasicMaterial({ color }),
+        );
+        this.drawn.add(edges);
+      }
+      return { mesh, edges, material };
+    });
+    this.applySection();
     this.grid = this.makeGrid();
     this.drawn.add(this.grid);
+    this.requestFrame();
+  }
+
+  private applySection(): void {
+    const plane = this.plane();
+    for (const { edges, material } of this.parts) {
+      material.clippingPlanes = plane;
+      material.needsUpdate = true;
+      if (edges) (edges.material as LineBasicMaterial).clippingPlanes = plane;
+    }
+  }
+
+  /**
+   * A plane through the middle of the model, cutting away the half behind it.
+   * shortcut: the cut isn't capped, so a solid shows its hollow inside rather than a filled cross-section.
+   * Cap it with stencil buffers if that ever matters.
+   */
+  private plane(): Plane[] | null {
+    if (this.section === "off") return null;
+    const plane = new Plane(new Vector3(...SECTION_AXES[this.section]), 0);
+    plane.constant = -plane.normal.dot(this.sphere.center);
+    return [plane];
+  }
+
+  private readonly onPointerMove = (event: PointerEvent) => {
+    // A finger only moves while dragging, which orbits; a tap highlights on pointerdown instead.
+    if (event.pointerType !== "mouse") return;
+    this.queuePick(event.clientX, event.clientY);
+  };
+
+  private readonly onPointerDown = (event: PointerEvent) =>
+    this.queuePick(event.clientX, event.clientY);
+
+  private readonly onPointerLeave = (event: PointerEvent) => {
+    // A finger's pointer is gone once it lifts, which would clear the highlight straight after a tap.
+    if (event.pointerType !== "mouse") return;
+    this.highlight(-1);
+  };
+
+  /** At most one pick per frame: a scan's worth of triangles is too much to walk on every move. */
+  private queuePick(x: number, y: number): void {
+    this.pickAt = { x, y };
+    if (this.pickFrame) return;
+    this.pickFrame = requestAnimationFrame(() => {
+      this.pickFrame = 0;
+      const at = this.pickAt;
+      if (at) this.pick(at.x, at.y);
+    });
+  }
+
+  private pick(x: number, y: number): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(
+      ((x - rect.left) / rect.width) * 2 - 1,
+      -((y - rect.top) / rect.height) * 2 + 1,
+    );
+    this.ray.setFromCamera(this.pointer, this.camera);
+    const shown = this.parts.filter((part) => part.mesh.visible);
+    const hits = this.ray.intersectObjects(
+      shown.map((part) => part.mesh),
+      false,
+    );
+    // A cut-away part is no longer under the pointer, though the ray still meets it.
+    const [plane] = this.plane() ?? [];
+    const hit = plane
+      ? hits.find((each) => plane.distanceToPoint(each.point) >= 0)
+      : hits[0];
+    this.highlight(
+      hit ? shown.findIndex((part) => part.mesh === hit.object) : -1,
+    );
+  }
+
+  private highlight(index: number): void {
+    if (index === this.hovered) return;
+    const previous = this.parts[this.hovered];
+    if (previous) previous.material.emissive.setScalar(0);
+    this.hovered = index;
+    const part = this.parts[index];
+    // Glows in its own colour rather than another's, so the part stays recognisable.
+    if (part)
+      part.material.emissive
+        .copy(part.material.color)
+        .multiplyScalar(HIGHLIGHT);
     this.requestFrame();
   }
 
@@ -263,11 +422,50 @@ function disposeChildren(group: Group): void {
   }
 }
 
-function describeModel(geometry: BufferGeometry): string {
-  const size = geometry.boundingBox!.getSize(new Vector3());
-  const triangles = geometry.getAttribute("position").count / 3;
+/** The file's own material when it has one, and a colour of ours when it doesn't. */
+function materialFor(
+  part: ModelPart,
+  index: number,
+  total: number,
+): MeshStandardMaterial {
+  const file = part.material;
+  if (file instanceof MeshStandardMaterial) {
+    const material = file.clone();
+    // A cut model has to show its inside, and a file may cull the faces that are.
+    material.side = DoubleSide;
+    // Leaves the crease edges drawn on the surface in front of it.
+    material.polygonOffset = true;
+    material.polygonOffsetFactor = 1;
+    material.polygonOffsetUnits = 1;
+    return material;
+  }
+  return new MeshStandardMaterial({
+    // glTF only ever hands back these two, and only they carry a colour.
+    color:
+      (file instanceof MeshBasicMaterial ? file.color : undefined) ??
+      (total > 1 ? PART_COLORS[index % PART_COLORS.length] : MODEL_COLOR),
+    roughness: 0.75,
+    metalness: 0.05,
+    side: DoubleSide,
+    // Leaves the edges drawn on the surface in front of it.
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
+}
+
+function describeModel(parts: ModelPart[]): string {
+  const box = new Box3();
+  let triangles = 0;
+  for (const { geometry } of parts) {
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    box.union(geometry.boundingBox!);
+    triangles += geometry.getAttribute("position").count / 3;
+  }
+  const size = box.getSize(new Vector3());
   const mm = (value: number) => String(Math.round(value * 100) / 100);
-  return `${mm(size.x)} × ${mm(size.y)} × ${mm(size.z)} mm · ${triangles.toLocaleString()} triangles`;
+  const count = parts.length > 1 ? ` · ${parts.length} parts` : "";
+  return `${mm(size.x)} × ${mm(size.y)} × ${mm(size.z)} mm · ${triangles.toLocaleString()} triangles${count}`;
 }
 
 /** Shows the STL file of a view, and keeps the view between versions of it. */
@@ -279,6 +477,9 @@ export function ModelViewer({ view, fileUrl }: ViewerProps) {
   );
   const [description, setDescription] = useState<string | null>(null);
   const [drawn, setDrawn] = useState(false);
+  const [partNames, setPartNames] = useState<string[]>([]);
+  const [part, setPart] = useState<number | null>(null);
+  const [section, setSection] = useState<Section | "off">("off");
 
   // The scene lives as long as the component, so a new version of the model keeps the view.
   useEffect(() => {
@@ -315,10 +516,20 @@ export function ModelViewer({ view, fileUrl }: ViewerProps) {
           throw new Error(
             `The file couldn't be downloaded (HTTP ${response.status}).`,
           );
-        const geometry = parseStl(await response.arrayBuffer());
-        if (cancelled) return geometry.dispose();
-        scene.current?.setModel(geometry);
-        setDescription(describeModel(geometry));
+        const parts = await parseModel(
+          await response.arrayBuffer(),
+          view.file.name,
+        );
+        if (cancelled) {
+          parts.forEach((part) => part.geometry.dispose());
+          return;
+        }
+        // The parts of a new model aren't the ones of the last one.
+        setPartNames(
+          scene.current?.setModel(parts) ?? parts.map((p) => p.name),
+        );
+        setPart(null);
+        setDescription(describeModel(parts));
         setDrawn(true);
       } catch (cause) {
         if (!cancelled)
@@ -331,10 +542,15 @@ export function ModelViewer({ view, fileUrl }: ViewerProps) {
     return () => {
       cancelled = true;
     };
-  }, [view.id, fileUrl]);
+  }, [view.id, view.file.name, fileUrl]);
 
   // Thrown rather than shown, so the panel's error boundary catches it and offers the download.
   if (failed && failed.id === view.id) throw failed.error;
+
+  const partItems: [string, string][] = partNames.map((name, index) => [
+    String(index),
+    name,
+  ]);
 
   return (
     <div className={styles.viewer}>
@@ -342,8 +558,35 @@ export function ModelViewer({ view, fileUrl }: ViewerProps) {
         <span className={styles.description}>
           {description ?? view.file.name}
         </span>
-        <ViewMenu
+        {partNames.length > 1 && (
+          <Menu
+            label={part === null ? "Parts" : partNames[part]}
+            disabled={!drawn}
+            selected={part === null ? "all" : String(part)}
+            items={[["all", "All parts"], ...partItems]}
+            onPick={(value) => {
+              const next = value === "all" ? null : Number(value);
+              setPart(next);
+              scene.current?.setPart(next);
+            }}
+          />
+        )}
+        <Menu
+          label={
+            section === "off" ? "Section" : `Section ${section.toUpperCase()}`
+          }
           disabled={!drawn}
+          selected={section}
+          items={SECTION_MENU}
+          onPick={(value) => {
+            setSection(value);
+            scene.current?.setSection(value);
+          }}
+        />
+        <Menu
+          label="View"
+          disabled={!drawn}
+          items={MENU}
           onPick={(pick) => scene.current?.look(pick)}
         />
       </div>
@@ -358,12 +601,19 @@ export function ModelViewer({ view, fileUrl }: ViewerProps) {
   );
 }
 
-function ViewMenu({
+function Menu<V extends string>({
+  label,
   disabled,
+  items,
+  selected,
   onPick,
 }: {
-  disabled: boolean;
-  onPick: (view: ModelView) => void;
+  label: string;
+  disabled?: boolean;
+  items: readonly (readonly [V, string])[];
+  /** Marks the item that's on, for a menu that picks a state rather than does something. */
+  selected?: V;
+  onPick: (value: V) => void;
 }) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -385,31 +635,35 @@ function ViewMenu({
   return (
     <div className={styles.menu} ref={menu}>
       {/* Button takes no className or style, so the wrapper is what makes it taller on touch screens. */}
-      <div className={styles.viewButton}>
+      <div className={styles.menuButton}>
         <Button
           variant="secondary"
+          size="small"
           disabled={disabled}
           aria-expanded={open}
           aria-haspopup="menu"
           onClick={() => setOpen(!open)}
         >
-          View
+          {label}
         </Button>
       </div>
       {open && (
         <div className={styles.menuItems} role="menu">
-          {MENU.map(([value, label]) => (
+          {items.map(([value, text]) => (
             <button
               key={value}
               type="button"
-              role="menuitem"
+              role={selected === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={
+                selected === undefined ? undefined : selected === value
+              }
               className={styles.menuItem}
               onClick={() => {
                 onPick(value);
                 setOpen(false);
               }}
             >
-              {label}
+              {text}
             </button>
           ))}
         </div>

@@ -30,8 +30,9 @@ export type ViewKinds = Record<string, ViewKind>;
 
 export const VIEW_KINDS: ViewKinds = {
   model: {
-    description: "Shows the user a 3D model, from an STL file",
-    extensions: [".stl"],
+    description:
+      "Shows the user a 3D model, from an STL or GLB file. A GLB keeps the model's parts and colours separate.",
+    extensions: [".stl", ".glb"],
   },
 };
 
