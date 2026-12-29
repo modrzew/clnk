@@ -1,13 +1,20 @@
-import { useCallback, useRef, useState } from "react";
-import { LuArchive, LuArchiveRestore, LuCalendarClock } from "react-icons/lu";
+import { useCallback, useMemo, useRef, useState } from "react";
+import {
+  LuArchive,
+  LuArchiveRestore,
+  LuCalendarClock,
+  LuPanelRight,
+} from "react-icons/lu";
 import type {
   ChatSummary,
   ModelInfo,
   ProjectSummary,
+  ViewMessage,
 } from "../../shared/protocol";
 import type { BackendClient } from "../lib/client";
 import { routeHref, useTranscript } from "../lib/hooks";
 import { modelKey } from "../lib/models";
+import { usePanel } from "../lib/panel";
 import { IconButton, LinkButton } from "./Button";
 import { ChatBackground } from "./ChatBackground";
 import styles from "./ChatView.module.css";
@@ -20,6 +27,7 @@ import { ModelLabel, ModelSelect } from "./ModelSelect";
 import { Schedules, type SchedulesProps } from "./Schedules";
 import { Spinner } from "./Spinner";
 import { Transcript } from "./Transcript";
+import { ViewPanel } from "./ViewPanel";
 
 interface ChatViewProps {
   client: BackendClient;
@@ -53,6 +61,29 @@ export function ChatView({
       schedule.target.kind === "chat" &&
       schedule.target.chatId === chatId &&
       schedule.nextRuns.length > 0,
+  );
+  const views = useMemo(
+    () => transcript.messages.filter((message) => message.role === "view"),
+    [transcript.messages],
+  );
+  const latestView: ViewMessage | undefined = views[views.length - 1];
+  const panel = usePanel(chatId, latestView !== undefined);
+  const setPanelOpen = panel.setOpen;
+  /** An earlier view the user opened, until Pi shows another one. */
+  const [pickedView, setPickedView] = useState<{
+    id: string;
+    latestId: string | undefined;
+  } | null>(null);
+  const view =
+    (pickedView?.latestId === latestView?.id &&
+      views.find(({ id }) => id === pickedView?.id)) ||
+    latestView;
+  const openView = useCallback(
+    (id: string) => {
+      setPickedView({ id, latestId: latestView?.id });
+      setPanelOpen(true);
+    },
+    [latestView?.id, setPanelOpen],
   );
   const chatRef = useRef<HTMLDivElement>(null);
   const running = chat?.status === "running";
@@ -114,9 +145,9 @@ export function ChatView({
             title={scheduled ? "Schedules, some coming up" : "Schedules"}
             onClick={() => setSchedulesOpen(true)}
           >
-            <span className={styles.scheduleIcon}>
+            <span className={styles.icon}>
               <LuCalendarClock size={16} aria-hidden />
-              {scheduled && <span className={styles.scheduleDot} />}
+              {scheduled && <span className={styles.dot} />}
             </span>
           </IconButton>
         )}
@@ -133,6 +164,21 @@ export function ChatView({
             )}
           </IconButton>
         )}
+        {chat && (
+          <IconButton
+            aria-label={
+              latestView ? `Side panel: ${latestView.title}` : "Side panel"
+            }
+            aria-expanded={panel.open}
+            title={panel.open ? "Hide side panel" : "Show side panel"}
+            onClick={() => setPanelOpen(!panel.open)}
+          >
+            <span className={styles.icon}>
+              <LuPanelRight size={16} aria-hidden />
+              {latestView && !panel.open && <span className={styles.dot} />}
+            </span>
+          </IconButton>
+        )}
       </Header>
       <Dialog
         open={schedulesOpen}
@@ -146,73 +192,89 @@ export function ChatView({
           )}
         </div>
       </Dialog>
-      <ChatBackground>
-        {transcript.loaded ? (
-          <Transcript
-            transcript={transcript}
-            running={running}
-            attachmentUrl={attachmentUrl}
-            imageUrl={imageUrl}
-            onRewind={
-              running || archived || projectArchived ? undefined : rewind
+      <div className={styles.body}>
+        <div className={styles.conversation} inert={panel.open && panel.covers}>
+          <ChatBackground>
+            {transcript.loaded ? (
+              <Transcript
+                transcript={transcript}
+                running={running}
+                attachmentUrl={attachmentUrl}
+                imageUrl={imageUrl}
+                onRewind={
+                  running || archived || projectArchived ? undefined : rewind
+                }
+                shownView={panel.open ? view?.id : undefined}
+                onOpenView={openView}
+              />
+            ) : (
+              <div className={styles.empty}>
+                <Spinner />
+              </div>
+            )}
+            {transcript.error && (
+              <ErrorMessage variant="banner">{transcript.error}</ErrorMessage>
+            )}
+            {actionError && (
+              <ErrorMessage variant="banner">{actionError}</ErrorMessage>
+            )}
+            {projectArchived ? (
+              <div className={styles.archivedNotice}>
+                This chat's project is archived.{" "}
+                <LinkButton inline onClick={unarchiveProject}>
+                  Unarchive the project
+                </LinkButton>{" "}
+                to continue.
+              </div>
+            ) : archived ? (
+              <div className={styles.archivedNotice}>
+                This chat is archived.{" "}
+                <LinkButton inline onClick={() => setArchived(false)}>
+                  Unarchive it
+                </LinkButton>{" "}
+                to continue.
+              </div>
+            ) : (
+              <Composer
+                key={chatId}
+                running={running}
+                autoFocus
+                seesImages={model?.images}
+                dropArea={chatRef}
+                shareTarget={{ name: "chat", chatId }}
+                onSend={(text, files) =>
+                  client.sendMessage(chatId, text, files).then(() => {})
+                }
+                onStop={() => client.abort(chatId).then(({ queued }) => queued)}
+              >
+                {chat &&
+                  (models.length > 0 ? (
+                    <ModelSelect
+                      models={models}
+                      value={chat.model}
+                      onChange={(model) =>
+                        act(() => client.updateChat(chatId, { model }))
+                      }
+                    />
+                  ) : (
+                    <ModelLabel model={chat.model} />
+                  ))}
+                <ContextMeter context={chat?.context ?? null} />
+              </Composer>
+            )}
+          </ChatBackground>
+        </div>
+        {panel.open && (
+          <ViewPanel
+            view={view}
+            fileUrl={view && client.viewUrl(chatId, view)}
+            covers={panel.covers}
+            onShowLatest={
+              view === latestView ? undefined : () => setPickedView(null)
             }
           />
-        ) : (
-          <div className={styles.empty}>
-            <Spinner />
-          </div>
         )}
-        {transcript.error && (
-          <ErrorMessage variant="banner">{transcript.error}</ErrorMessage>
-        )}
-        {actionError && (
-          <ErrorMessage variant="banner">{actionError}</ErrorMessage>
-        )}
-        {projectArchived ? (
-          <div className={styles.archivedNotice}>
-            This chat's project is archived.{" "}
-            <LinkButton inline onClick={unarchiveProject}>
-              Unarchive the project
-            </LinkButton>{" "}
-            to continue.
-          </div>
-        ) : archived ? (
-          <div className={styles.archivedNotice}>
-            This chat is archived.{" "}
-            <LinkButton inline onClick={() => setArchived(false)}>
-              Unarchive it
-            </LinkButton>{" "}
-            to continue.
-          </div>
-        ) : (
-          <Composer
-            key={chatId}
-            running={running}
-            autoFocus
-            seesImages={model?.images}
-            dropArea={chatRef}
-            shareTarget={{ name: "chat", chatId }}
-            onSend={(text, files) =>
-              client.sendMessage(chatId, text, files).then(() => {})
-            }
-            onStop={() => client.abort(chatId).then(({ queued }) => queued)}
-          >
-            {chat &&
-              (models.length > 0 ? (
-                <ModelSelect
-                  models={models}
-                  value={chat.model}
-                  onChange={(model) =>
-                    act(() => client.updateChat(chatId, { model }))
-                  }
-                />
-              ) : (
-                <ModelLabel model={chat.model} />
-              ))}
-            <ContextMeter context={chat?.context ?? null} />
-          </Composer>
-        )}
-      </ChatBackground>
+      </div>
     </div>
   );
 }

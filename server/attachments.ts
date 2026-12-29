@@ -8,7 +8,7 @@ import type {
   TextContent,
   UserMessage,
 } from "../shared/protocol";
-import { imageType, isFile } from "./files";
+import { imageType, isFile, isFileName } from "./files";
 
 /*
  * Files attached to a message are saved in the chat folder, and listed at the end of the message's
@@ -85,8 +85,7 @@ export function removeAttachments(cwd: string, attachments: Attachment[]) {
 
 /** Path of an attached file to download, or null if it's gone, e.g. with a pruned chat folder. */
 export function attachmentPath(cwd: string, name: string): string | null {
-  if (!name || name === "." || name === ".." || /[/\\\0]/.test(name))
-    return null;
+  if (!isFileName(name)) return null;
   const dir = join(cwd, ATTACHMENTS_DIR);
   try {
     // Not if Pi put a symlink in its place.

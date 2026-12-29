@@ -20,14 +20,16 @@ export function isInside(dir: string, path: string): boolean {
   );
 }
 
+/** Whether it names a file in a folder, rather than leading out of the folder or further into it. */
+export function isFileName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
+}
+
 /**
- * The image at `path`, if it is one and is inside one of `dirs` once symlinks are resolved. Pi can
- * link to anything, so where a path leads is what counts.
+ * Where `path` leads, if that's a file inside one of `dirs` once symlinks are resolved. Pi can link to
+ * anything, so where a path leads is what counts.
  */
-export async function imageFile(
-  path: string,
-  dirs: string[],
-): Promise<{ path: string; type: string } | null> {
+export function fileInside(path: string, dirs: string[]): string | null {
   let real: string;
   try {
     real = realpathSync(path);
@@ -42,7 +44,16 @@ export async function imageFile(
       return false;
     }
   });
-  if (!inside) return null;
+  return inside ? real : null;
+}
+
+/** The image at `path`, if it is one and is inside one of `dirs`. */
+export async function imageFile(
+  path: string,
+  dirs: string[],
+): Promise<{ path: string; type: string } | null> {
+  const real = fileInside(path, dirs);
+  if (!real) return null;
   const type = imageType(await Bun.file(real).slice(0, 12).bytes());
   return type ? { path: real, type } : null;
 }

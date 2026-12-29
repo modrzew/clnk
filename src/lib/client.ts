@@ -32,6 +32,7 @@ import {
   type UpdateSettingsRequest,
   type UpdateSettingsResponse,
   type UploadArtefactResponse,
+  type ViewMessage,
 } from "../../shared/protocol";
 
 export type ConnectionStatus = "connecting" | "open" | "offline";
@@ -195,6 +196,13 @@ export class BackendClient {
   attachmentUrl(chatId: string, name: string) {
     return this.fileUrl(
       `${chatPath(chatId)}/attachments/${encodeURIComponent(name)}`,
+    );
+  }
+
+  /** The file of a view in the chat, for its viewer to fetch, or to download when opened. */
+  viewUrl(chatId: string, view: ViewMessage) {
+    return this.fileUrl(
+      `${chatPath(chatId)}/views/${encodeURIComponent(view.id)}/${encodeURIComponent(view.file.name)}`,
     );
   }
 

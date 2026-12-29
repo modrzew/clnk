@@ -6,6 +6,22 @@
   flex-direction: column;
 }
 
+/* The conversation, and the panel next to it, or over it where there's no room. */
+.body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.conversation {
+  flex: 1;
+  /* However wide the panel is dragged. */
+  min-width: min(320px, 100%);
+  display: flex;
+  flex-direction: column;
+}
+
 .empty {
   flex: 1;
   display: flex;
@@ -33,13 +49,13 @@
   gap: 12px;
 }
 
-.scheduleIcon {
+.icon {
   position: relative;
   display: flex;
 }
 
-/* Something's coming up for the chat. */
-.scheduleDot {
+/* There's something behind the button: schedules coming up, or a view in the closed panel. */
+.dot {
   position: absolute;
   top: -2px;
   right: -3px;

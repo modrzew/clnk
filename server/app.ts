@@ -237,6 +237,26 @@ export function startApp({
         },
       });
     }
+    const viewMatch = path.match(
+      /^\/api\/chats\/([^/]+)\/views\/([^/]+)\/([^/]+)$/,
+    );
+    if (viewMatch && method === "GET") {
+      const name = decodeSegment(viewMatch[3]);
+      const file = Bun.file(
+        chats.viewPath(
+          userId,
+          decodeSegment(viewMatch[1]),
+          decodeSegment(viewMatch[2]),
+          name,
+        ),
+      );
+      return new Response(file, {
+        headers: {
+          "Content-Disposition": attachment(name),
+          "Cache-Control": "private, max-age=31536000, immutable",
+        },
+      });
+    }
     const chatMatch = path.match(/^\/api\/chats\/([^/]+)(\/[a-z]+)?$/);
     if (chatMatch) {
       const chatId = decodeSegment(chatMatch[1]);
