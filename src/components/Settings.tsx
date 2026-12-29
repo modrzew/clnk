@@ -143,9 +143,9 @@ export function Settings({
           {section === "mcp" && (
             <>
               <p className={styles.text}>
-                Tools Pi can use in your chats. Shared ones are set up on the
-                server for everyone, and signing in to one signs everyone in.
-                The ones you add are only yours.
+                Tools that can be used in your chats. Shared ones are set up on
+                the server for everyone, and signing in to one signs everyone
+                in. The ones you add are only yours.
               </p>
               {/* Fetched each time, since the shared ones come from a file on the server. */}
               {open && <McpServers client={client} />}
@@ -169,15 +169,11 @@ function ScheduleSettings(props: Omit<SchedulesProps, "chatId">) {
     <>
       <p className={styles.text}>
         Messages sent on their own, once or repeatedly, into a chat or into a
-        new chat each time. Pi can set them up and change them too.
+        new chat each time. Those can be set up and changed from chats as well.
       </p>
       <label className={styles.setting}>
         <span className={styles.settingText}>
           <span className={styles.settingLabel}>Time zone</span>
-          <span className={styles.settingHint}>
-            For schedules Pi sets up, and the times Pi is told. The same on all
-            your devices.
-          </span>
         </span>
         <select
           className={styles.timeZone}
@@ -316,7 +312,7 @@ function NotificationSettings() {
   const blocked =
     supported && (refused || Notification.permission === "denied");
 
-  let hint = "When Pi is done with a chat that isn't on screen";
+  let hint = "When there's a reply in a chat that isn't on screen ";
   if (!supported) hint = "Browsers only allow them over HTTPS or on localhost";
   else if (blocked) hint = "Blocked in the browser's settings for this site";
 

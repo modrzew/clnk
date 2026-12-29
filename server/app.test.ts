@@ -2634,7 +2634,7 @@ describe("schedules", () => {
     expect(second.body.run).toMatchObject({
       outcome: "skipped",
       chatId: null,
-      detail: "Its last message is still waiting for Pi",
+      detail: "Its last message is still waiting for the harness",
     });
 
     await waitForReply(client, chatId, "Checked.");

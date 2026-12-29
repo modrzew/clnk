@@ -74,7 +74,7 @@ export function useChatNotifications(
       const notification = new Notification(msg.title, {
         body: msg.failed
           ? `Failed: ${msg.text || "unknown error"}`
-          : msg.text || "Pi is done.",
+          : msg.text || "clnk is done.",
         // Other tabs get the same message; a notification with the same tag replaces theirs.
         tag: msg.chatId,
       });

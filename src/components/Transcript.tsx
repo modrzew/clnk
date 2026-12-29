@@ -168,7 +168,7 @@ export function Transcript({
               // A new countdown for every attempt.
               <RetryNote key={retry.at} retry={retry} />
             ) : (
-              (activity ?? "Pi is working…")
+              (activity ?? "Working…")
             )}
           </div>
         )}
@@ -395,8 +395,8 @@ function EditMessage({
         <div className={styles.editActions}>
           <span className={styles.editHint}>
             {onSave
-              ? "Pi answers again from here; later messages are replaced."
-              : "Wait for Pi to finish to send this."}
+              ? "Restarts from here; later messages are replaced."
+              : "Wait until it's finished to send this."}
           </span>
           <Button variant="secondary" onClick={onCancel}>
             Cancel

@@ -62,8 +62,7 @@ export function ProjectDialog({
         <label className={styles.field}>
           <span className={styles.label}>Instructions</span>
           <span className={styles.hint}>
-            Added to every chat in the project: what it's about, how Pi should
-            work or write.
+            Added to every chat in the project.
           </span>
           <textarea
             value={instructions}

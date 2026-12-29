@@ -113,8 +113,8 @@ export function Artefacts({
         )}
       </div>
       <p className={styles.hint}>
-        Files every chat in the project can read. Pi saves files here when you
-        ask it to keep them for the project.
+        Files every chat in the project can read. They can be uploaded by you or
+        saved by chats.
       </p>
       {replacing && (
         <div className={styles.confirm}>

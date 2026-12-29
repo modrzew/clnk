@@ -98,8 +98,7 @@ export function NewChatComposer({
       )}
       {models.models && available.length === 0 && (
         <ErrorMessage variant="banner">
-          No models are available. Configure a provider for Pi on the backend
-          machine.
+          No models are available. Configure a provider on the backend machine.
         </ErrorMessage>
       )}
       <Composer

@@ -221,15 +221,13 @@ export function Composer({
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {seesImages === false &&
         files.some((pending) => isImage(pending.file)) && (
-          <div className={styles.hint}>
-            This model can't see images. Pi only gets them as files.
-          </div>
+          <div className={styles.hint}>This model can't see images.</div>
         )}
       <div className={cx(styles.box, dragging && styles.dragging)}>
         {dragging && (
           <div className={styles.dropPrompt}>
             <LuUpload size={16} aria-hidden />
-            Drop files to attach them. They upload when you send.
+            Drop files to attach them.
           </div>
         )}
         {files.length > 0 && (

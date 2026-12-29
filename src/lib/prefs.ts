@@ -15,7 +15,11 @@ export const OUTPUT_KINDS: { kind: OutputKind; label: string; hint: string }[] =
       label: "File changes",
       hint: "Diffs of edits and contents of written files",
     },
-    { kind: "reads", label: "File reads", hint: "Contents of files Pi read" },
+    {
+      kind: "reads",
+      label: "File reads",
+      hint: "Contents of files read by agent",
+    },
     {
       kind: "tools",
       label: "Other tools",

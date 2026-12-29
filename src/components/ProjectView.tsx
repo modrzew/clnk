@@ -161,10 +161,7 @@ export function ProjectView({
                 )}
               </>
             ) : (
-              <p className={styles.hint}>
-                None. Instructions tell Pi what the project is about and how to
-                work in it, in every chat of the project.
-              </p>
+              <p className={styles.hint}>None.</p>
             )}
           </section>
 

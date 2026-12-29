@@ -219,7 +219,9 @@ export class ChatService {
         (queued) => splitUserText(queued).scheduled?.scheduleId === scheduleId,
       );
     if (waiting)
-      throw new UnavailableError("Its last message is still waiting for Pi");
+      throw new UnavailableError(
+        "Its last message is still waiting for the harness",
+      );
     await this.startRun(chat, text, [], "followUp");
   }
 
@@ -466,7 +468,8 @@ export class ChatService {
     if (!text.trim() && !original.attachments.length)
       throw new HttpError(400, "Message is empty");
     const { cancelled } = await runtime.session.navigateTree(entry.id);
-    if (cancelled) throw new HttpError(409, "A Pi extension cancelled this");
+    if (cancelled)
+      throw new HttpError(409, "A harness extension cancelled this");
 
     // Retitle when the first message changes, unless the title came from somewhere else.
     const first = runtime.transcript.messages.find((m) => m.role === "user");
@@ -907,7 +910,7 @@ export class ChatService {
   }
 }
 
-const busy = () => new UnavailableError("Pi is still working on this chat");
+const busy = () => new UnavailableError("Still working on this chat");
 
 type UserContent = Extract<ChatMessage, { role: "user" }>["content"];
 

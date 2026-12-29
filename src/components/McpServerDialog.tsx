@@ -120,7 +120,7 @@ export function McpServerDialog({
         <label className={styles.field}>
           <span className={styles.label}>Description</span>
           <span className={styles.hint}>
-            What it's for, in a sentence. Pi reads it to know when to use the
+            What it's for, in a sentence. Chats read it to know when to use this
             server.
           </span>
           <input

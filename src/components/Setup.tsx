@@ -32,7 +32,7 @@ export function Setup({ initialUrl, onConnect, onCancel }: SetupProps) {
     <div className={styles.setup}>
       <form className={styles.card} onSubmit={(event) => void submit(event)}>
         <h1>clnk</h1>
-        <p>Enter the address of the backend that runs Pi.</p>
+        <p>Enter the address of the clnk backend.</p>
         <input
           type="text"
           inputMode="url"

@@ -86,7 +86,7 @@ export function Schedules({
                   {schedule.name}
                   {schedule.createdInChatId && (
                     <span className={styles.badge} title="Pi made it">
-                      Pi
+                      clnk
                     </span>
                   )}
                 </span>
@@ -125,9 +125,7 @@ export function Schedules({
         </ul>
       ) : (
         <p className={styles.empty}>
-          {chatId
-            ? "Nothing is scheduled for this chat."
-            : "No schedules yet. You can also ask Pi to set one up."}
+          {chatId ? "Nothing is scheduled for this chat." : "No schedules yet."}
         </p>
       )}
       {error && <ErrorMessage>{error}</ErrorMessage>}

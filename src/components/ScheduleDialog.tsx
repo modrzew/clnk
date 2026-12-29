@@ -192,10 +192,7 @@ export function ScheduleDialog({
       <form className={styles.form} onSubmit={submit}>
         <label className={styles.field}>
           <span className={styles.label}>Message</span>
-          <span className={styles.hint}>
-            What Pi gets, as if you sent it. Pi knows it came from a schedule
-            and that you may not be watching.
-          </span>
+          <span className={styles.hint}>What gets sent to a chat.</span>
           <textarea
             value={message}
             rows={4}
