@@ -47,7 +47,9 @@ const WIDTH_KEY = "clnk.sidebarWidth";
 const WIDTH = { min: 200, max: 420, initial: 272 };
 
 function loadWidth(): number {
-  const saved = Number(localStorage.getItem(WIDTH_KEY));
+  const stored = localStorage.getItem(WIDTH_KEY);
+  // Number(null) is 0, which would clamp to the minimum instead of falling back to the initial.
+  const saved = stored === null ? Number.NaN : Number(stored);
   return Number.isFinite(saved)
     ? Math.min(WIDTH.max, Math.max(WIDTH.min, saved))
     : WIDTH.initial;
@@ -84,6 +86,7 @@ export function Sidebar({
   const [width, setWidth] = useState(loadWidth);
   useEffect(() => {
     document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
+    localStorage.setItem(WIDTH_KEY, String(width));
   }, [width]);
   const changeWidth = (next: number) =>
     setWidth(Math.min(WIDTH.max, Math.max(WIDTH.min, next)));

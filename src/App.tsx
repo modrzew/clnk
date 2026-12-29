@@ -28,6 +28,8 @@ import styles from "./App.module.css";
 const BACKEND_URL_KEY = "clnk.backendUrl";
 /** Session token for the backend at BACKEND_URL_KEY. */
 const TOKEN_KEY = "clnk.token";
+/** Whether the sidebar was open when the device left, per-device like the panel's. */
+const SIDEBAR_OPEN_KEY = "clnk.sidebarOpen";
 
 /**
  * Served over http(s), the page most likely came from the backend itself (or the dev proxy). The apps
@@ -132,7 +134,12 @@ function Shell({
   const route = useRoute();
   useChatNotifications(client, route.name === "chat" ? route.chatId : null);
   useShareRouting(chats, projects);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => localStorage.getItem(SIDEBAR_OPEN_KEY) === "1",
+  );
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_OPEN_KEY, sidebarOpen ? "1" : "0");
+  }, [sidebarOpen]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
