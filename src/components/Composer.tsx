@@ -60,7 +60,7 @@ export function Composer({
   running = false,
   onStop,
   blockedReason,
-  placeholder = "Message Pi",
+  placeholder = "What's on your mind?",
   autoFocus,
   seesImages,
   children,
@@ -268,12 +268,7 @@ export function Composer({
             ref={inputRef}
             value={text}
             rows={1}
-            placeholder={
-              blockedReason ??
-              (running
-                ? "Steer Pi: it reads this after its current step"
-                : placeholder)
-            }
+            placeholder={blockedReason ?? (running ? "Reply" : placeholder)}
             autoFocus={autoFocus && !isTouch()}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={onKeyDown}
@@ -295,7 +290,7 @@ export function Composer({
             type="submit"
             className={styles.send}
             disabled={!canSend}
-            aria-label={running ? "Steer" : "Send"}
+            aria-label={running ? "Reply" : "Send"}
           >
             {sending && files.length > 0 ? <Spinner label="Uploading" /> : "↑"}
           </button>
