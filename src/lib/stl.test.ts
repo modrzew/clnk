@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { BufferGeometry } from "three";
 import { parseStl } from "./stl";
 
 type Triangle = [normal: number[], vertices: number[][]];
@@ -73,16 +74,16 @@ const CUBE: Triangle[] = [
     [-1, 0, 0],
     [
       [0, 0, 0],
-      [0, 1, 0],
       [0, 1, 1],
+      [0, 1, 0],
     ],
   ],
   [
     [-1, 0, 0],
     [
       [0, 0, 0],
-      [0, 1, 1],
       [0, 0, 1],
+      [0, 1, 1],
     ],
   ],
   [
@@ -119,6 +120,28 @@ function binary(triangles: Triangle[]): ArrayBuffer {
   return buffer;
 }
 
+/** The same triangles with the facet normals zeroed, as some exporters write them. */
+function zeroed(triangles: Triangle[]): Triangle[] {
+  return triangles.map(([, vertices]) => [[0, 0, 0], vertices] as Triangle);
+}
+
+/** Every normal has length 1 and points the way the triangle's winding says, one per triangle. */
+function expectNormals(geometry: BufferGeometry): void {
+  const normal = geometry.getAttribute("normal");
+  for (let face = 0; face < CUBE.length; face++) {
+    const [nx, ny, nz] = CUBE[face][0];
+    for (let corner = 0; corner < 3; corner++) {
+      const i = face * 3 + corner;
+      const [x, y, z] = [normal.getX(i), normal.getY(i), normal.getZ(i)];
+      const length = Math.hypot(x, y, z);
+      expect(length).toBeCloseTo(1, 5);
+      expect(x / length).toBeCloseTo(nx, 5);
+      expect(y / length).toBeCloseTo(ny, 5);
+      expect(z / length).toBeCloseTo(nz, 5);
+    }
+  }
+}
+
 function ascii(triangles: Triangle[]): ArrayBuffer {
   // Long enough that STLLoader's binary check doesn't read past the end.
   const name = "x".repeat(90);
@@ -146,6 +169,14 @@ describe("parseStl", () => {
     expect(geometry.getAttribute("position").count).toBe(36);
     expect(geometry.boundingBox!.min.toArray()).toEqual([0, 0, 0]);
     expect(geometry.boundingBox!.max.toArray()).toEqual([1, 1, 1]);
+  });
+
+  test("replaces zero normals in a binary STL with flat ones from the winding", () => {
+    expectNormals(parseStl(binary(zeroed(CUBE))));
+  });
+
+  test("replaces zero normals in an ASCII STL with flat ones from the winding", () => {
+    expectNormals(parseStl(ascii(zeroed(CUBE))));
   });
 
   test("rejects a file with no triangles", () => {

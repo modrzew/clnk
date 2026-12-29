@@ -46,6 +46,13 @@
   position: relative;
 }
 
+/* On touch screens the trigger is at least as tall as the menu items. */
+@media (pointer: coarse) {
+  .viewButton button {
+    min-height: 44px;
+  }
+}
+
 .menuItems {
   position: absolute;
   right: 0;

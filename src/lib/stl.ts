@@ -23,7 +23,7 @@ export function parseStl(bytes: ArrayBuffer): BufferGeometry {
     geometry.dispose();
     throw new Error("The file's triangles are malformed.");
   }
-  // Some exporters leave the normals out; without them the model draws unlit.
-  if (geometry.getAttribute("normal") == null) geometry.computeVertexNormals();
+  // Facet normals in files are often zero or wrong, which draws the model black; the winding gives flat normals instead.
+  geometry.computeVertexNormals();
   return geometry;
 }

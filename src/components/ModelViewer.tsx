@@ -384,15 +384,18 @@ function ViewMenu({
   }, [open]);
   return (
     <div className={styles.menu} ref={menu}>
-      <Button
-        variant="secondary"
-        disabled={disabled}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        onClick={() => setOpen(!open)}
-      >
-        View
-      </Button>
+      {/* Button takes no className or style, so the wrapper is what makes it taller on touch screens. */}
+      <div className={styles.viewButton}>
+        <Button
+          variant="secondary"
+          disabled={disabled}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          onClick={() => setOpen(!open)}
+        >
+          View
+        </Button>
+      </div>
       {open && (
         <div className={styles.menuItems} role="menu">
           {MENU.map(([value, label]) => (
