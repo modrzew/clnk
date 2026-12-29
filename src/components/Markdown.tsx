@@ -3,14 +3,24 @@ import { LuImage, LuImageOff } from "react-icons/lu";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { type Fade, rehypeFade } from "../lib/reveal";
+import { svgBlockSource } from "../lib/svg";
 import { Lightbox } from "./Attachments";
 import { Button } from "./Button";
+import { InlineSvg } from "./InlineSvg";
 import styles from "./Markdown.module.css";
 
 const components: Components = {
   a: ({ node: _node, ...props }) => (
     <a {...props} target="_blank" rel="noreferrer" />
   ),
+  pre: ({ node, children, ...props }) => {
+    const source = svgBlockSource(node);
+    return source === null ? (
+      <pre {...props}>{children}</pre>
+    ) : (
+      <InlineSvg source={source} />
+    );
+  },
 };
 
 export const Markdown = memo(function Markdown({
