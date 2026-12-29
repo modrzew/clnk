@@ -274,14 +274,20 @@ export async function openChatSession(
     settingsManager,
     resourceLoader,
     sessionManager,
-    // Take the place of Pi's own, and of extensions' tools with the same names.
-    customTools: host.sandbox?.tools(
-      { cwd: options.cwd, readOnly: options.readOnlyDirs },
-      {
-        autoResizeImages: settingsManager.getImageAutoResize(),
-        commandPrefix: settingsManager.getShellCommandPrefix(),
-      },
-    ),
+    // Take the place of Pi's own, and of extensions' tools with the same names. `defaultTools`
+    // only filters Pi's built-ins, so the replacements follow it themselves.
+    customTools: host.sandbox
+      ?.tools(
+        { cwd: options.cwd, readOnly: options.readOnlyDirs },
+        {
+          autoResizeImages: settingsManager.getImageAutoResize(),
+          commandPrefix: settingsManager.getShellCommandPrefix(),
+        },
+      )
+      .filter((tool) => {
+        const defaults = settingsManager.getDefaultTools();
+        return !defaults || defaults.includes(tool.name);
+      }),
     excludeTools: host.sandbox ? UNSANDBOXED_TOOLS : undefined,
   });
   // Starts extensions (MCP connects here). Without a UI context, extension dialogs are skipped.
