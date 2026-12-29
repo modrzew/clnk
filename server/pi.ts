@@ -28,10 +28,18 @@ import type {
   ChatMessage,
   ModelRef,
   ModelsResponse,
+  ViewMessage,
 } from "../shared/protocol";
 import { ATTACHMENTS_DIR, toUserMessage } from "./attachments";
 import { type Sandbox, TMP_DIR, UNSANDBOXED_TOOLS } from "./sandbox";
 import type { PiScheduleInput } from "./schedules";
+import {
+  VIEW_KINDS,
+  type ViewData,
+  type ViewKind,
+  type ViewKinds,
+  type ViewRequest,
+} from "./views";
 
 export type AgentMessage = Extract<
   AgentSessionEvent,
@@ -40,6 +48,9 @@ export type AgentMessage = Extract<
 
 /** Where a project chat's folder links to the project's artefacts. */
 export const ARTEFACTS_LINK = "artefacts";
+
+/** Type of the session entries that have a chat's views. */
+const VIEW_ENTRY = "clnk-view";
 
 /** Pi configuration shared by every chat. Only the chat folder and transcript differ per chat. */
 export interface PiHost {
@@ -54,6 +65,8 @@ export interface PiHost {
   retry: RetryPolicy;
   /** Keeps each chat's tools to its own folder. Without it, they reach whatever the server can. */
   sandbox: Sandbox | null;
+  /** What Pi can show in the panel next to a chat. */
+  viewKinds: ViewKinds;
 }
 
 /**
@@ -89,6 +102,7 @@ export async function createPiHost(sandbox: Sandbox | null): Promise<PiHost> {
     mcp: {},
     retry: RETRY_POLICY,
     sandbox,
+    viewKinds: VIEW_KINDS,
   };
 }
 
@@ -138,7 +152,15 @@ export interface ChatSessionOptions {
   project?: ProjectHooks;
   /** Lets Pi see and change the user's schedules. */
   schedules: ScheduleTools;
+  /** Prepares what Pi shows in the panel next to the chat. Throws errors worded for Pi. */
+  saveView: SaveView;
 }
+
+type SaveView = (
+  kind: string,
+  spec: ViewKind,
+  request: ViewRequest,
+) => Promise<ViewData>;
 
 /**
  * What the schedule tools do, as Pi in a chat. Each returns what to tell Pi, and throws errors worded
@@ -224,6 +246,7 @@ export async function openChatSession(
       ...(host.mcp ? mcpExtensions(host, host.mcp, options.mcp) : []),
       ...(options.project ? [projectExtension(options.project)] : []),
       scheduleExtension(options.schedules),
+      viewExtension(host.viewKinds, options.saveView),
     ],
     appendSystemPrompt: [chatInstructions(options.cwd, host.sandbox !== null)],
   });
@@ -539,6 +562,48 @@ function scheduleExtension(schedules: ScheduleTools): InlineExtension {
   };
 }
 
+/** Lets Pi show things in the panel next to the chat, with a tool for each kind. Loaded even when other extensions aren't. */
+function viewExtension(kinds: ViewKinds, saveView: SaveView): InlineExtension {
+  return {
+    name: "clnk-views",
+    factory: (pi) => {
+      for (const [kind, spec] of Object.entries(kinds))
+        pi.registerTool(
+          defineTool({
+            name: `show_${kind}`,
+            label: `Show ${kind}`,
+            description: `${spec.description.replace(/\.$/, "")}, in a panel next to the chat. The panel has what you showed last, as the file was then: when you've changed the file, show it again. The user can go back to what you showed before.`,
+            promptSnippet: spec.description,
+            parameters: Type.Object({
+              ...spec.options,
+              path: Type.String({
+                description: `The file to show (${spec.extensions.join(", ")}), relative to your working directory`,
+              }),
+              title: Type.String({
+                description:
+                  "A short name the user knows it by. Keep it the same when you show a new version.",
+              }),
+            }),
+            async execute(_toolCallId, { path, title, ...options }) {
+              const view = await saveView(kind, spec, { path, title, options });
+              // Rather than in the tool's result, which clnk doesn't get if a codemode script called it.
+              pi.appendEntry(VIEW_ENTRY, view);
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `The panel next to the chat now has ${view.file.name}, as "${title}".`,
+                  },
+                ],
+                details: undefined,
+              };
+            },
+          }),
+        );
+    },
+  };
+}
+
 function chatInstructions(cwd: string, sandboxed: boolean): string {
   return [
     "You are running behind clnk, a chat app for Pi. Each chat has its own working directory:",
@@ -620,9 +685,21 @@ function entryToMessage(entry: SessionEntry): ChatMessage | null {
         entry.tokensBefore,
         Date.parse(entry.timestamp),
       );
+    case "custom":
+      return viewFromEntry(entry);
     default:
       return null;
   }
+}
+
+/** The view a session entry has, if it's one of a view. */
+export function viewFromEntry(entry: SessionEntry): ViewMessage | null {
+  if (entry.type !== "custom" || entry.customType !== VIEW_ENTRY) return null;
+  return {
+    role: "view",
+    ...(entry.data as ViewData),
+    timestamp: Date.parse(entry.timestamp),
+  };
 }
 
 /** Messages the UI shows. System prompts and Pi-internal roles are left out. */

@@ -180,6 +180,47 @@
   font-size: 14px;
 }
 
+/* Something Pi showed in the side panel, which it opens there. */
+.view {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  text-shadow: none;
+  font-size: 14px;
+}
+
+.view:hover {
+  background: var(--bg-hover);
+}
+
+.view.shown {
+  border-color: var(--accent);
+}
+
+.view svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.viewTitle,
+.viewFile {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewFile {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .msgDivider {
   width: 100%;
   display: flex;

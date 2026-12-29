@@ -46,9 +46,11 @@ import {
   type ScheduleTools,
   toChatMessage,
   transcriptFromEntries,
+  viewFromEntry,
 } from "./pi";
 import type { ProjectService } from "./projects";
 import { streamMessage, toolOutputMessage } from "./stream";
+import { saveView, viewPath } from "./views";
 
 export type Publish = (topic: string, message: ServerMessage) => void;
 
@@ -304,6 +306,14 @@ export class ChatService {
     return path;
   }
 
+  /** Path of the file of one of the chat's views, to download. */
+  viewPath(userId: string, chatId: string, id: string, name: string): string {
+    const chat = this.getChat(userId, chatId);
+    const path = viewPath(this.viewsDir(chat), id, name);
+    if (!path) throw new HttpError(404, "There is no such view in the chat");
+    return path;
+  }
+
   /** An image in the chat's folder, for clients to show where Pi's replies embed it. `path` is as Pi wrote it. */
   async imageFile(
     userId: string,
@@ -311,13 +321,10 @@ export class ChatService {
     path: string,
   ): Promise<{ path: string; type: string }> {
     const chat = this.getChat(userId, chatId);
-    const cwd = this.workspaceDir(chat);
-    const dirs = [cwd];
-    // Project chats have the project's artefacts linked into their folder.
-    const artefacts =
-      chat.projectId && this.options.projects.artefactsOf(chat.projectId);
-    if (artefacts) dirs.push(artefacts);
-    const image = await imageFile(resolve(cwd, path), dirs);
+    const image = await imageFile(
+      resolve(this.workspaceDir(chat), path),
+      this.fileDirs(chat),
+    );
     if (!image) throw new HttpError(404, "There is no such image in the chat");
     return image;
   }
@@ -553,6 +560,12 @@ export class ChatService {
         ? this.projectHooks(chat.projectId, cwd)
         : undefined,
       schedules: this.options.scheduleTools(chat.id),
+      saveView: (kind, spec, request) =>
+        saveView(kind, spec, request, {
+          cwd,
+          dirs: this.fileDirs(chat),
+          viewsDir: this.viewsDir(chat),
+        }),
     });
     if (session.sessionFile) {
       const sessionFile = relative(dataDir, session.sessionFile);
@@ -696,6 +709,13 @@ export class ChatService {
             type: "message_removed",
             chatId,
             timestamp: reply.message.timestamp,
+          });
+        const view = viewFromEntry(event.entry);
+        if (view)
+          this.emit(chatId, runtime, {
+            type: "message",
+            chatId,
+            message: view,
           });
         break;
       }
@@ -868,6 +888,18 @@ export class ChatService {
 
   private workspaceDir(chat: ChatRow) {
     return join(this.options.dataDir, "workspaces", chat.userId, chat.id);
+  }
+
+  /** Where Pi's files in the chat can be: its folder, and its project's artefacts, which are linked into it. */
+  private fileDirs(chat: ChatRow): string[] {
+    const artefacts =
+      chat.projectId && this.options.projects.artefactsOf(chat.projectId);
+    return [this.workspaceDir(chat), ...(artefacts ? [artefacts] : [])];
+  }
+
+  /** Where the files of the chat's views are. Unlike the chat folder, it isn't pruned, and Pi can't change it. */
+  private viewsDir(chat: ChatRow) {
+    return join(this.options.dataDir, "views", chat.userId, chat.id);
   }
 
   private sessionDir(userId: string) {
