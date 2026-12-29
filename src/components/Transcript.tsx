@@ -77,7 +77,7 @@ export function Transcript({
   shownView,
   onOpenView,
 }: TranscriptProps) {
-  const { messages, streaming, toolOutput, queued, activity, retry } =
+  const { messages, streaming, toolOutput, queued, activity, retry, error } =
     transcript;
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -126,6 +126,12 @@ export function Transcript({
   };
 
   const lastUser = lastUserMessage(messages);
+  const lastAssistant = lastAssistantMessage(messages);
+  // Only offer a retry when the last run failed or was stopped; a successful reply needs none.
+  const failed =
+    error !== null ||
+    lastAssistant?.stopReason === "error" ||
+    lastAssistant?.stopReason === "aborted";
   const waiting = running && !streaming;
   return (
     <div className={styles.transcript} ref={scrollRef} onScroll={onScroll}>
@@ -172,7 +178,7 @@ export function Transcript({
             )}
           </div>
         )}
-        {onRewind && lastUser && (
+        {onRewind && lastUser && failed && (
           <RetryButton onRetry={() => onRewind(lastUser.timestamp)} />
         )}
       </div>
@@ -681,6 +687,16 @@ function lastUserMessage(messages: ChatMessage[]): UserMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.role === "user") return message;
+  }
+  return undefined;
+}
+
+function lastAssistantMessage(
+  messages: ChatMessage[],
+): AssistantMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role === "assistant") return message;
   }
   return undefined;
 }
