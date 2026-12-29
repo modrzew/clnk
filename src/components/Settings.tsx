@@ -1,12 +1,20 @@
-import { type FormEvent, type KeyboardEvent, useId, useState } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useState,
+} from "react";
 import {
   LuBell,
   LuCalendarClock,
+  LuInfo,
   LuListCollapse,
   LuPalette,
   LuPlug,
   LuUserRound,
 } from "react-icons/lu";
+import { version as appVersion } from "../../package.json";
 import type { ExpandMode, Theme, UserInfo } from "../../shared/protocol";
 import {
   APP_ICONS,
@@ -41,6 +49,7 @@ const SECTIONS = (
     { id: "notifications", label: "Notifications", Icon: LuBell },
     { id: "appearance", label: "Appearance", Icon: LuPalette },
     { id: "display", label: "Display", Icon: LuListCollapse },
+    { id: "about", label: "About", Icon: LuInfo },
   ] as const
 ).filter(
   // Left out where there are none to show, e.g. in the Android app.
@@ -157,6 +166,7 @@ export function Settings({
           {section === "notifications" && <NotificationSettings />}
           {section === "appearance" && <AppearanceSettings />}
           {section === "display" && <DisplaySettings />}
+          {section === "about" && <AboutSettings client={client} />}
         </section>
       </div>
     </Dialog>
@@ -300,6 +310,45 @@ function DisplaySettings() {
             </select>
           </label>
         ))}
+      </div>
+    </>
+  );
+}
+
+function AboutSettings({ client }: { client: BackendClient }) {
+  const [backendVersion, setBackendVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${client.baseUrl}/api/health`)
+      .then((response) => response.json() as Promise<{ version?: string }>)
+      .then((health) => {
+        if (!cancelled) setBackendVersion(health.version ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [client.baseUrl]);
+
+  return (
+    <>
+      <p className={styles.text}>
+        Versions of the app and the backend it talks to.
+      </p>
+      <div className={styles.settings}>
+        <div className={styles.setting}>
+          <span className={styles.settingText}>
+            <span className={styles.settingLabel}>App</span>
+          </span>
+          <span>{appVersion}</span>
+        </div>
+        <div className={styles.setting}>
+          <span className={styles.settingText}>
+            <span className={styles.settingLabel}>Backend</span>
+          </span>
+          <span>{backendVersion ?? "—"}</span>
+        </div>
       </div>
     </>
   );
