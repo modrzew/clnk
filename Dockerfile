@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # One image for both halves: the backend serves the built web UI at / (see server/config.ts).
-ARG BUN_VERSION=1.4.4
+ARG BUN_VERSION=1.5.0
 
 FROM oven/bun:${BUN_VERSION} AS web
 WORKDIR /app

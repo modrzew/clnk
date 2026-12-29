@@ -31,11 +31,11 @@ function setup() {
 describe("accounts", () => {
   test("tells how to create the first account", async () => {
     const { auth } = setup();
-    expect(auth.login("alice", "secret")).rejects.toThrow(
+    await expect(auth.login("alice", "secret")).rejects.toThrow(
       "There are no accounts yet",
     );
     await auth.createUser("alice", "secret");
-    expect(auth.login("alice", "wrong")).rejects.toThrow(
+    await expect(auth.login("alice", "wrong")).rejects.toThrow(
       "Wrong name or password",
     );
   });
@@ -43,13 +43,13 @@ describe("accounts", () => {
   test("names are trimmed and unique, ignoring case", async () => {
     const { auth } = setup();
     expect((await auth.createUser("  Alice ", "secret")).name).toBe("Alice");
-    expect(auth.createUser("alice", "secret")).rejects.toThrow(
+    await expect(auth.createUser("alice", "secret")).rejects.toThrow(
       "There already is a user named Alice",
     );
-    expect(auth.createUser(" ", "secret")).rejects.toThrow();
-    expect(auth.createUser("a\nb", "secret")).rejects.toThrow();
-    expect(auth.createUser("x".repeat(41), "secret")).rejects.toThrow();
-    expect(auth.createUser("bob", "")).rejects.toThrow();
+    await expect(auth.createUser(" ", "secret")).rejects.toThrow();
+    await expect(auth.createUser("a\nb", "secret")).rejects.toThrow();
+    await expect(auth.createUser("x".repeat(41), "secret")).rejects.toThrow();
+    await expect(auth.createUser("bob", "")).rejects.toThrow();
   });
 
   test("tokens are stored hashed and setting a password ends every session", async () => {
@@ -72,9 +72,9 @@ describe("failed logins", () => {
   const START = new Date("2026-01-01T00:00:00Z").getTime();
 
   /** Fails `count` times, five being what a name gets before it has to wait. */
-  function fail(auth: AuthService, name: string, count = 5) {
+  async function fail(auth: AuthService, name: string, count = 5) {
     for (let i = 0; i < count; i++)
-      expect(auth.login(name, "wrong")).rejects.toThrow(
+      await expect(auth.login(name, "wrong")).rejects.toThrow(
         "Wrong name or password",
       );
   }
@@ -88,21 +88,21 @@ describe("failed logins", () => {
   test("make a name wait longer and longer, even with the right password", async () => {
     const { auth } = setupAtStart();
     await auth.createUser("alice", "secret");
-    fail(auth, "alice");
-    expect(auth.login("alice", "secret")).rejects.toMatchObject({
+    await fail(auth, "alice");
+    await expect(auth.login("alice", "secret")).rejects.toMatchObject({
       status: 429,
       message: "Too many failed logins. Try again in 1 s.",
     });
 
     setSystemTime(START + 1000);
-    fail(auth, "alice", 1);
-    expect(auth.login("alice", "secret")).rejects.toMatchObject({
+    await fail(auth, "alice", 1);
+    await expect(auth.login("alice", "secret")).rejects.toMatchObject({
       status: 429,
       message: "Too many failed logins. Try again in 2 s.",
     });
     // Waiting logins don't make it longer.
     setSystemTime(START + 2999);
-    expect(auth.login("alice", "wrong")).rejects.toMatchObject({
+    await expect(auth.login("alice", "wrong")).rejects.toMatchObject({
       status: 429,
     });
     setSystemTime(START + 3000);
@@ -112,21 +112,21 @@ describe("failed logins", () => {
   test("are forgotten after logging in, and after an hour", async () => {
     const { auth } = setupAtStart();
     await auth.createUser("alice", "secret");
-    fail(auth, "alice", 4);
+    await fail(auth, "alice", 4);
     await auth.login("alice", "secret");
-    fail(auth, "alice");
+    await fail(auth, "alice");
 
     setSystemTime(START + 60 * 60_000);
-    fail(auth, "alice");
+    await fail(auth, "alice");
   });
 
   test("count the same for every spelling of a name, and only for that name", async () => {
     const { auth } = setupAtStart();
     await auth.createUser("alice", "secret");
     await auth.createUser("bob", "secret");
-    fail(auth, "alice", 2);
-    fail(auth, " ALICE ", 3);
-    expect(auth.login("Alice", "secret")).rejects.toMatchObject({
+    await fail(auth, "alice", 2);
+    await fail(auth, " ALICE ", 3);
+    await expect(auth.login("Alice", "secret")).rejects.toMatchObject({
       status: 429,
     });
     await auth.login("bob", "secret");
@@ -137,9 +137,9 @@ describe("failed logins", () => {
     await auth.createUser("alice", "secret");
     const verify = spyOn(Bun.password, "verify");
     cleanup.push(() => verify.mockRestore());
-    fail(auth, "nobody");
+    await fail(auth, "nobody");
     expect(verify).toHaveBeenCalledTimes(5);
-    expect(auth.login("nobody", "wrong")).rejects.toMatchObject({
+    await expect(auth.login("nobody", "wrong")).rejects.toMatchObject({
       status: 429,
     });
   });
@@ -147,7 +147,7 @@ describe("failed logins", () => {
   test("can't be raced past with parallel guesses", async () => {
     const { auth } = setupAtStart();
     await auth.createUser("alice", "secret");
-    fail(auth, "alice", 4);
+    await fail(auth, "alice", 4);
     const results = await Promise.allSettled(
       [1, 2, 3].map(() => auth.login("alice", "wrong")),
     );
@@ -174,6 +174,6 @@ describe("failed logins", () => {
       ),
     ).toEqual([401, 401, 401, 401, 429]);
     // A login turned away for that isn't held against the name.
-    fail(auth, "e");
+    await fail(auth, "e");
   });
 });
