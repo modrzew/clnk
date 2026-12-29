@@ -157,7 +157,7 @@ export function Transcript({
           <div key={index} className={cx(styles.msgUser, styles.queued)}>
             <div className={styles.bubble}>{text}</div>
             <div className={styles.msgNote}>
-              Pi reads this after its current step
+              This message will be read after the current step.
             </div>
           </div>
         ))}
