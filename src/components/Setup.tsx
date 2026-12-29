@@ -81,7 +81,8 @@ export function Login({ backendUrl, onLogin, onChangeBackend }: LoginProps) {
     setChecking(true);
     setError(null);
     try {
-      const { token } = await login(backendUrl, { name, password });
+      const { token, user } = await login(backendUrl, { name, password });
+      localStorage.setItem("clnk.userName", user.name);
       onLogin(token);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

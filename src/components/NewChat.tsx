@@ -12,6 +12,24 @@ import styles from "./NewChat.module.css";
 
 const LAST_MODEL_KEY = "clnk.lastModel";
 
+const GREETINGS = [
+  "Hey there, %s!",
+  "¡Hola %s!",
+  "Howdy, %s!",
+  "Hello, %s!",
+  "Hiya, %s!",
+  "Good to see you, %s!",
+  "What's up, %s?",
+  "Welcome back, %s!",
+];
+
+/** A random greeting for the new-chat screen, without the name if it isn't stored yet. */
+function greeting(): string {
+  const name = localStorage.getItem("clnk.userName");
+  const template = GREETINGS[Math.floor(Math.random() * GREETINGS.length)];
+  return name ? template.replace("%s", name) : template.replace(/,? %s/, "");
+}
+
 export function NewChat({
   client,
   models,
@@ -22,19 +40,20 @@ export function NewChat({
   onMenu: () => void;
 }) {
   const pageRef = useRef<HTMLDivElement>(null);
+  const [greet] = useState(greeting);
   return (
     <div ref={pageRef} className={styles.page}>
       <Header title="New chat" onMenu={onMenu} />
       <ChatBackground>
-        <div className={styles.newChat}>
-          <h2>What should Pi do?</h2>
+        <div className={styles.center}>
+          <h2>{greet}</h2>
+          <NewChatComposer
+            client={client}
+            models={models}
+            dropArea={pageRef}
+            shareTarget={{ name: "new" }}
+          />
         </div>
-        <NewChatComposer
-          client={client}
-          models={models}
-          dropArea={pageRef}
-          shareTarget={{ name: "new" }}
-        />
       </ChatBackground>
     </div>
   );

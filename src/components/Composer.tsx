@@ -60,7 +60,7 @@ export function Composer({
   running = false,
   onStop,
   blockedReason,
-  placeholder = "Message Pi",
+  placeholder = "What's on your mind?",
   autoFocus,
   seesImages,
   children,

@@ -6,26 +6,28 @@
   flex-direction: column;
 }
 
-.newChat {
+/* Header and composer, centered as a group in the free space. */
+.center {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  gap: 14px;
+  justify-content: center;
   max-width: 780px;
   width: 100%;
   margin: 0 auto;
   padding: 24px 20px 8px;
 }
 
-.newChat h2 {
-  margin: 0;
-  font-size: 22px;
+.center h2 {
+  margin: 0 0 14px;
+  font-size: 32px;
   font-weight: 600;
+  text-align: center;
 }
 
 @media (max-width: 760px) {
-  .newChat {
+  .center {
     padding-left: 14px;
     padding-right: 14px;
   }
