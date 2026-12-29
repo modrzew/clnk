@@ -109,12 +109,39 @@ export interface CompactionMarker {
   timestamp: number;
 }
 
+/**
+ * Something Pi shows in the panel next to the chat. The panel has the chat's last one, unless the user
+ * opens an earlier one, so showing a changed file again makes a new version of it.
+ */
+export interface ViewMessage {
+  role: "view";
+  /** Unique within the chat. */
+  id: string;
+  /**
+   * What draws it: a key of VIEW_KINDS in server/views.ts, and of VIEWERS in src/lib/viewers.ts. Clients
+   * can be older than the server, and not know it.
+   */
+  kind: string;
+  title: string;
+  /** What to draw: a copy of a file of Pi's, as it was then. */
+  file: ViewFile;
+  /** How to draw it, as Pi chose. What there is to choose depends on the kind. */
+  options: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface ViewFile {
+  name: string;
+  size: number;
+}
+
 export type ChatMessage =
   | UserMessage
   | AssistantMessage
   | ToolResultMessage
   | CustomMessage
-  | CompactionMarker;
+  | CompactionMarker
+  | ViewMessage;
 
 export type ChatStatus = "idle" | "running";
 
@@ -473,6 +500,9 @@ export interface UpdateProjectResponse {
  *
  * GET /api/chats/:id/attachments/:name downloads a file attached to one of the chat's messages, with the
  * file name URL-encoded. 404 once the chat folder was pruned.
+ *
+ * GET /api/chats/:id/views/:viewId/:name downloads the file of a view, with the file name URL-encoded. It
+ * never changes, and doesn't go with the chat folder.
  */
 export interface UploadArtefactResponse {
   artefact: ArtefactInfo;

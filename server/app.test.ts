@@ -20,6 +20,7 @@ import {
   fauxText,
   fauxThinking,
   fauxToolCall,
+  Type,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type {
@@ -31,6 +32,7 @@ import type {
   ProjectSummary,
   ScheduleSummary,
   ServerMessage,
+  ViewMessage,
 } from "../shared/protocol";
 import {
   applyServerMessage,
@@ -41,6 +43,7 @@ import { type App, startApp } from "./app";
 import { Db } from "./db";
 import type { McpHost, PiHost, RetryPolicy } from "./pi";
 import { checkSandbox, type Sandbox } from "./sandbox";
+import type { ViewKinds } from "./views";
 
 const MODEL: ModelRef = { provider: "faux", id: "faux-1" };
 
@@ -91,6 +94,7 @@ async function createHost(
       mcp: null,
       retry,
       sandbox: null,
+      viewKinds: {},
     },
     faux,
   };
@@ -107,6 +111,10 @@ async function setup(
     mcp?: McpHost;
     /** Locks chats' tools into their folders. */
     sandbox?: Sandbox;
+    /** What Pi can show in the panel next to a chat. */
+    viewKinds?: ViewKinds;
+    /** Loads codemode, with its tool on from the start. */
+    codemode?: boolean;
     idleTimeoutMs?: number;
     retry?: RetryPolicy;
     /** Pi's replies from the start, for runs schedules start as soon as the server does. */
@@ -123,6 +131,15 @@ async function setup(
   if (options.responses) faux.setResponses(options.responses);
   host.mcp = options.mcp ?? null;
   host.sandbox = options.sandbox ?? null;
+  host.viewKinds = options.viewKinds ?? {};
+  if (options.codemode) {
+    host.extensions = true;
+    mkdirSync(host.agentDir, { recursive: true });
+    writeFileSync(
+      join(host.agentDir, "settings.json"),
+      JSON.stringify({ defaultTools: ["+codemode"] }),
+    );
+  }
   // Committing to a database on disk syncs it, which takes ~10ms a time on some filesystems.
   const db = options.restartOf
     ? options.restartOf.db
@@ -1694,6 +1711,183 @@ describe("backend", () => {
     expect(
       (await api(`/api/chats/${chatId}/rewind`, post({ timestamp }))).status,
     ).toBe(409);
+  });
+});
+
+describe("views", () => {
+  const viewKinds: ViewKinds = {
+    note: {
+      description: "Shows the user a note.",
+      extensions: [".txt"],
+      options: { colour: Type.Optional(Type.String()) },
+    },
+  };
+  const tool = (name: string, args: Record<string, string>) =>
+    fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+  const views = (state: TranscriptState) =>
+    state.messages.filter((message) => message.role === "view");
+  const viewUrl = (chatId: string, view: ViewMessage) =>
+    `/api/chats/${chatId}/views/${view.id}/${encodeURIComponent(view.file.name)}`;
+
+  test("keep each version of a file Pi shows, until the chat is cut back to before it", async () => {
+    const server = await setup({ viewKinds });
+    const { faux, api, dataDir, userId, download, connect } = server;
+    faux.setResponses([
+      tool("write", { path: "a b.txt", content: "one" }),
+      tool("show_note", { path: "a b.txt", title: "Note", colour: "red" }),
+      fauxAssistantMessage("First."),
+    ]);
+    const { client, chatId } = await startChat(server, "Write a note");
+    await waitForReply(client, chatId, "First.");
+    faux.setResponses([
+      tool("write", { path: "a b.txt", content: "second" }),
+      tool("show_note", { path: "a b.txt", title: "Note" }),
+      fauxAssistantMessage("Second."),
+    ]);
+    await api(`/api/chats/${chatId}/messages`, post({ message: "Change it" }));
+    await waitForReply(client, chatId, "Second.");
+
+    const state = client.transcript(chatId);
+    const [first, second] = views(state);
+    expect(views(state)).toEqual([
+      {
+        role: "view",
+        id: expect.any(String),
+        kind: "note",
+        title: "Note",
+        file: { name: "a b.txt", size: 3 },
+        options: { colour: "red" },
+        timestamp: expect.any(Number),
+      },
+      {
+        role: "view",
+        id: expect.any(String),
+        kind: "note",
+        title: "Note",
+        file: { name: "a b.txt", size: 6 },
+        options: {},
+        timestamp: expect.any(Number),
+      },
+    ]);
+    expect(first.id).not.toBe(second.id);
+    // After the call that showed it, and before its result.
+    expect(roles(state).slice(0, 7)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "view",
+      "toolResult",
+      "assistant",
+    ]);
+
+    // Views outlive the chat folder and the loaded session.
+    rmSync(join(dataDir, "workspaces", userId, chatId), { recursive: true });
+    const content = async (view: ViewMessage) =>
+      (await download(viewUrl(chatId, view))).text();
+    expect(await content(first)).toBe("one");
+    expect(await content(second)).toBe("second");
+    await Bun.sleep(100);
+    const late = await connect();
+    late.send({ type: "subscribe", chatId });
+    await late.waitFor(() => late.transcript(chatId).loaded);
+    expect(late.transcript(chatId).messages).toEqual(state.messages);
+
+    faux.setResponses([fauxAssistantMessage("Never mind.")]);
+    await api(
+      `/api/chats/${chatId}/rewind`,
+      post({ timestamp: userTimestamp(state, "Change it") }),
+    );
+    await waitForReply(client, chatId, "Never mind.");
+    expect(views(client.transcript(chatId))).toEqual([first]);
+  });
+
+  test("Pi can only show files of the chat, of the types a kind takes", async () => {
+    const server = await setup({ viewKinds });
+    const { faux, api, dataDir, userId, otherUser } = server;
+    writeFileSync(join(dataDir, "secret.txt"), "secret");
+    const projectId = await createProject(api, "Notes");
+    await api(`/api/projects/${projectId}/artefacts/kept.txt`, put("kept"));
+    faux.setResponses([
+      tool("bash", {
+        command: `ln -s ${join(dataDir, "secret.txt")} link.txt; mkdir dir.txt; echo hi > note.md`,
+      }),
+      tool("show_note", { path: "../../../secret.txt", title: "Up" }),
+      tool("show_note", { path: "link.txt", title: "Link" }),
+      tool("show_note", { path: "dir.txt", title: "Folder" }),
+      tool("show_note", { path: "missing.txt", title: "Missing" }),
+      tool("show_note", { path: "note.md", title: "Markdown" }),
+      tool("show_note", { path: "artefacts/kept.txt", title: "Artefact" }),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { body } = await api(
+      "/api/chats",
+      post({ model: MODEL, message: "Show me", projectId }),
+    );
+    const chatId = body.chat.id as string;
+    const client = await server.connect();
+    client.send({ type: "subscribe", chatId });
+    await waitForReply(client, chatId, "Done.");
+
+    const results = toolResults(client, chatId).slice(1);
+    expect(results.map(([, failed]) => failed)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+    expect(results[4][2]).toContain("takes .txt files");
+    const [view, ...others] = views(client.transcript(chatId));
+    expect(others).toEqual([]);
+    expect(view.title).toBe("Artefact");
+    // Nothing is left behind of what couldn't be shown.
+    expect(readdirSync(join(dataDir, "views", userId, chatId))).toEqual([
+      view.id,
+    ]);
+
+    // Their files are the user's alone, and there's no getting at others.
+    const url = viewUrl(chatId, view);
+    expect(await (await server.download(url)).text()).toBe("kept");
+    const other = await otherUser("bob");
+    expect((await other.api(url)).status).toBe(404);
+    for (const path of [
+      `${view.id}/other.txt`,
+      `${view.id}/%2E%2E%2F%2E%2E%2Fsecret.txt`,
+      `%2E%2E%2F%2E%2E%2F%2E%2E/secret.txt`,
+    ])
+      expect((await api(`/api/chats/${chatId}/views/${path}`)).status).toBe(
+        404,
+      );
+  });
+
+  test("Pi can show files from codemode scripts, and nothing without a kind for it", async () => {
+    const server = await setup({ viewKinds, codemode: true });
+    let system = "";
+    server.faux.setResponses([
+      tool("write", { path: "note.txt", content: "one" }),
+      tool("codemode", {
+        code: `await tools.show_note({ path: "note.txt", title: "Scripted" })`,
+      }),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { client, chatId } = await startChat(server);
+    await waitForReply(client, chatId, "Done.");
+    expect(views(client.transcript(chatId)).map((view) => view.title)).toEqual([
+      "Scripted",
+    ]);
+
+    const plain = await setup();
+    plain.faux.setResponses([
+      (context) => {
+        system = systemText(context);
+        return fauxAssistantMessage("Hi.");
+      },
+    ]);
+    await startChat(plain);
+    expect(system).toContain("schedule_message");
+    expect(system).not.toContain("show_");
   });
 });
 

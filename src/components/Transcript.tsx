@@ -12,6 +12,7 @@ import {
   LuCalendarClock,
   LuCheck,
   LuCopy,
+  LuPanelRight,
   LuPaperclip,
   LuPencil,
   LuX,
@@ -57,6 +58,10 @@ interface TranscriptProps {
   imageUrl: ImageUrl;
   /** Set when messages can be edited and retried. */
   onRewind?: Rewind;
+  /** Id of the view in the side panel, if it's open. */
+  shownView: string | undefined;
+  /** Opens a view in the side panel. */
+  onOpenView: (id: string) => void;
 }
 
 /** Distance from the bottom within which new content keeps the view scrolled to the end. */
@@ -69,6 +74,8 @@ export function Transcript({
   attachmentUrl,
   imageUrl,
   onRewind,
+  shownView,
+  onOpenView,
 }: TranscriptProps) {
   const { messages, streaming, toolOutput, queued, activity, retry } =
     transcript;
@@ -88,6 +95,15 @@ export function Transcript({
   }, []);
 
   useLayoutEffect(keepEndInView, [transcript, running, keepEndInView]);
+
+  // The text wraps differently next to the panel than without it.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(keepEndInView);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [keepEndInView]);
 
   // Images load after they're rendered, and push the end down. `load` doesn't bubble, but can be captured.
   useEffect(() => {
@@ -132,6 +148,8 @@ export function Transcript({
               attachmentUrl={attachmentUrl}
               imageUrl={imageUrl}
               onRewind={onRewind}
+              shown={message.role === "view" && message.id === shownView}
+              onOpenView={onOpenView}
             />
           ),
         )}
@@ -173,6 +191,9 @@ interface MessageViewProps {
   attachmentUrl: AttachmentUrl;
   imageUrl: ImageUrl;
   onRewind?: Rewind;
+  /** It's the view in the panel. */
+  shown: boolean;
+  onOpenView: (id: string) => void;
 }
 
 const MessageView = memo(function MessageView({
@@ -185,6 +206,8 @@ const MessageView = memo(function MessageView({
   attachmentUrl,
   imageUrl,
   onRewind,
+  shown,
+  onOpenView,
 }: MessageViewProps) {
   switch (message.role) {
     case "user":
@@ -215,6 +238,20 @@ const MessageView = memo(function MessageView({
       );
     case "compaction":
       return <CompactionView marker={message} />;
+    case "view":
+      return (
+        <button
+          type="button"
+          className={cx(styles.view, shown && styles.shown)}
+          aria-current={shown}
+          title="Open in the side panel"
+          onClick={() => onOpenView(message.id)}
+        >
+          <LuPanelRight size={16} aria-hidden />
+          <span className={styles.viewTitle}>{message.title}</span>
+          <span className={styles.viewFile}>{message.file.name}</span>
+        </button>
+      );
     default:
       // Tool results are shown on their tool call line.
       return null;
