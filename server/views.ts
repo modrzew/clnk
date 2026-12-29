@@ -28,7 +28,12 @@ export interface ViewKind {
 /** By name. Pi's tool for a kind is `show_<name>`. */
 export type ViewKinds = Record<string, ViewKind>;
 
-export const VIEW_KINDS: ViewKinds = {};
+export const VIEW_KINDS: ViewKinds = {
+  model: {
+    description: "Shows the user a 3D model, from an STL file",
+    extensions: [".stl"],
+  },
+};
 
 /** What Pi asks to show. */
 export interface ViewRequest {

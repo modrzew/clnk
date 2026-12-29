@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { lazy, type ComponentType } from "react";
 import type { ViewMessage } from "../../shared/protocol";
 
 export interface ViewerProps {
@@ -15,4 +15,11 @@ export interface ViewerProps {
  * What draws each kind of view in the side panel, which it fills. The kinds are those of VIEW_KINDS in
  * server/views.ts. Load the big ones when they're needed, with React's `lazy`.
  */
-export const VIEWERS: Partial<Record<string, ComponentType<ViewerProps>>> = {};
+export const VIEWERS: Partial<Record<string, ComponentType<ViewerProps>>> = {
+  // three.js is large, so it's only loaded when a model is shown.
+  model: lazy(() =>
+    import("../components/ModelViewer").then((m) => ({
+      default: m.ModelViewer,
+    })),
+  ),
+};
