@@ -3046,4 +3046,21 @@ describe.skipIf(!sandbox)("sandbox", () => {
     // Its whole process group is gone.
     expect(() => process.kill(-pid, 0)).toThrow();
   });
+
+  test("defaultTools can turn off the sandboxed bash", async () => {
+    const app = await setup({ sandbox: sandbox! });
+    mkdirSync(app.agentDir, { recursive: true });
+    writeFileSync(
+      join(app.agentDir, "settings.json"),
+      JSON.stringify({ defaultTools: ["-bash"] }),
+    );
+    const client = await app.connect();
+    const chatId = await runTools(app, client, [
+      fauxToolCall("bash", { command: "echo hi" }),
+    ]);
+
+    const [[, isError, text]] = toolResults(client, chatId);
+    expect(isError).toBe(true);
+    expect(text).toContain("Tool bash not found");
+  });
 });
