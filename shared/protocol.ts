@@ -177,8 +177,7 @@ export interface ChatSummary {
   id: string;
   title: string;
   /**
-   * The chat's icon: an emoji, or a Lucide icon as `lucide:<IconName>`. Null for none.
-   * See `Icon` in src/lib/icons.tsx.
+   * The chat's icon: an emoji from the picker, or null for none.
    */
   icon: string | null;
   /** The project the chat was started in, for good. Null for chats outside of projects. */

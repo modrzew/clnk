@@ -103,11 +103,13 @@
 
 @media (hover: hover) {
   .chatList li:hover > .chatAction,
+  .project:hover > .chatAction,
   .chatAction:focus-within {
     display: flex;
   }
 
-  .chatList li:hover > a {
+  .chatList li:hover > a,
+  .project:hover > .projectLink {
     padding-right: 36px;
   }
 }
@@ -118,6 +120,7 @@
 }
 
 .project {
+  position: relative;
   display: flex;
   align-items: center;
 }

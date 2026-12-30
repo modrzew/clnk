@@ -12,6 +12,7 @@ import {
   LuChevronRight,
   LuPlus,
   LuSlidersHorizontal,
+  LuSmilePlus,
 } from "react-icons/lu";
 import type {
   ChatSummary,
@@ -20,9 +21,10 @@ import type {
 } from "../../shared/protocol";
 import type { ConnectionStatus } from "../lib/client";
 import { cx } from "../lib/cx";
-import { Icon } from "./Icon";
 import { navigate, type Route, routeHref } from "../lib/hooks";
 import { Disclosure, IconButton, LinkButton } from "./Button";
+import { Dialog } from "./Dialog";
+import { IconPicker } from "./IconPicker";
 import styles from "./Sidebar.module.css";
 import { Spinner } from "./Spinner";
 
@@ -39,6 +41,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onNewProject: () => void;
   onArchive: (chatId: string, archived: boolean) => void;
+  onSetProjectIcon: (projectId: string, icon: string | null) => void;
   /** The latest release's version when a newer one is out, else null. */
   updateVersion: string | null;
   onOpenUpdate: () => void;
@@ -81,6 +84,7 @@ export function Sidebar({
   onOpenSettings,
   onNewProject,
   onArchive,
+  onSetProjectIcon,
   updateVersion,
   onOpenUpdate,
 }: SidebarProps) {
@@ -94,6 +98,8 @@ export function Sidebar({
 
   const [showArchived, setShowArchived] = useState(false);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
+  /** The project whose icon is being picked, while the picker is open. */
+  const [iconProject, setIconProject] = useState<ProjectSummary | null>(null);
   const activeChatId = route.name === "chat" ? route.chatId : null;
   const activeProjectId =
     route.name === "project"
@@ -149,7 +155,7 @@ export function Sidebar({
             <LuCalendarClock size={13} aria-label="Started by a schedule" />
           </span>
         )}
-        <Icon icon={chat.icon} size={14} />
+        {chat.icon && <span aria-hidden>{chat.icon}</span>}
         <span className={styles.chatTitle}>{chat.title}</span>
         {chat.status === "running" && <Spinner label="Running" />}
       </a>
@@ -200,10 +206,20 @@ export function Sidebar({
             )}
             onClick={go({ name: "project", projectId: project.id })}
           >
-            <Icon icon={project.icon} size={14} />
+            {project.icon && <span aria-hidden>{project.icon}</span>}
             <span className={styles.chatTitle}>{project.name}</span>
             {running && <Spinner label="Running" />}
           </a>
+          <span className={styles.chatAction}>
+            <IconButton
+              size="small"
+              aria-label="Set project icon"
+              title="Set project icon"
+              onClick={() => setIconProject(project)}
+            >
+              <LuSmilePlus size={16} aria-hidden />
+            </IconButton>
+          </span>
         </div>
         {isExpanded && (
           <ul className={styles.nested}>
@@ -316,6 +332,22 @@ export function Sidebar({
           <LinkButton onClick={onChangeBackend}>Change</LinkButton>
         </div>
       </nav>
+      <Dialog
+        open={iconProject !== null}
+        onClose={() => setIconProject(null)}
+        title="Project icon"
+        closeButton
+      >
+        {iconProject && (
+          <IconPicker
+            value={iconProject.icon}
+            onPick={(icon) => {
+              setIconProject(null);
+              onSetProjectIcon(iconProject.id, icon);
+            }}
+          />
+        )}
+      </Dialog>
     </>
   );
 }

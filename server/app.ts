@@ -585,7 +585,7 @@ function parseUpdate(body: Record<string, unknown>): UpdateChatRequest {
   return update;
 }
 
-/** An icon is an emoji, or `lucide:<IconName>`, or null for none. */
+/** An icon is an emoji, or null for none. */
 function parseIcon(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string" || value.length === 0 || value.length > 64)

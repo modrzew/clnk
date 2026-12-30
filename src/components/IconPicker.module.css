@@ -21,13 +21,6 @@
   border-radius: 8px;
 }
 
-.heading {
-  margin: 6px 0 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
 .search {
   padding: 8px 10px;
   border: 1px solid var(--border);

@@ -1029,17 +1029,12 @@ describe("backend", () => {
     faux.setResponses([fauxAssistantMessage("Hello!")]);
     const { client, chatId } = await startChat(setupResult);
 
-    const iconed = await api(
-      `/api/chats/${chatId}`,
-      patch({ icon: "lucide:Rocket" }),
-    );
-    expect(iconed.body.chat.icon).toBe("lucide:Rocket");
-    await client.waitFor(
-      () => client.chats.get(chatId)?.icon === "lucide:Rocket",
-    );
+    const iconed = await api(`/api/chats/${chatId}`, patch({ icon: "🚀" }));
+    expect(iconed.body.chat.icon).toBe("🚀");
+    await client.waitFor(() => client.chats.get(chatId)?.icon === "🚀");
     expect(
-      (await api(`/api/chats/${chatId}`, patch({ icon: "🚀" }))).body.chat.icon,
-    ).toBe("🚀");
+      (await api(`/api/chats/${chatId}`, patch({ icon: "✨" }))).body.chat.icon,
+    ).toBe("✨");
     expect(
       (await api(`/api/chats/${chatId}`, patch({ icon: null }))).body.chat.icon,
     ).toBe(null);
@@ -1055,9 +1050,9 @@ describe("backend", () => {
     const projectId = created.body.project.id as string;
     const edited = await api(
       `/api/projects/${projectId}`,
-      patch({ icon: "lucide:BookOpen" }),
+      patch({ icon: "📝" }),
     );
-    expect(edited.body.project.icon).toBe("lucide:BookOpen");
+    expect(edited.body.project.icon).toBe("📝");
   });
 
   test("editing or retrying a message replaces it and everything after it", async () => {

@@ -209,6 +209,12 @@ function Shell({
             .updateChat(chatId, { archived })
             .catch((err: Error) => setError(err.message));
         }}
+        onSetProjectIcon={(projectId, icon) => {
+          setError(null);
+          client
+            .updateProject(projectId, { icon })
+            .catch((err: Error) => setError(err.message));
+        }}
         updateVersion={availableUpdate?.version ?? null}
         onOpenUpdate={() => setUpdateOpen(true)}
       />

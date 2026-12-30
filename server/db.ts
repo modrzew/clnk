@@ -30,7 +30,7 @@ export interface ChatRow {
   userId: string;
   projectId: string | null;
   title: string;
-  /** An emoji, or `lucide:<IconName>`. Null for none. */
+  /** An emoji from the picker. Null for none. */
   icon: string | null;
   model: ModelRef;
   /** Pi JSONL transcript, relative to the data dir. Null until the chat's Pi session is first opened. */
@@ -65,7 +65,7 @@ export interface ProjectRow {
   id: string;
   userId: string;
   name: string;
-  /** An emoji, or `lucide:<IconName>`. Null for none. */
+  /** An emoji from the picker. Null for none. */
   icon: string | null;
   instructions: string;
   archivedAt: number | null;
