@@ -20,6 +20,7 @@ import type {
 } from "../../shared/protocol";
 import type { ConnectionStatus } from "../lib/client";
 import { cx } from "../lib/cx";
+import { Icon } from "./Icon";
 import { navigate, type Route, routeHref } from "../lib/hooks";
 import { Disclosure, IconButton, LinkButton } from "./Button";
 import styles from "./Sidebar.module.css";
@@ -148,6 +149,7 @@ export function Sidebar({
             <LuCalendarClock size={13} aria-label="Started by a schedule" />
           </span>
         )}
+        <Icon icon={chat.icon} size={14} />
         <span className={styles.chatTitle}>{chat.title}</span>
         {chat.status === "running" && <Spinner label="Running" />}
       </a>
@@ -198,6 +200,7 @@ export function Sidebar({
             )}
             onClick={go({ name: "project", projectId: project.id })}
           >
+            <Icon icon={project.icon} size={14} />
             <span className={styles.chatTitle}>{project.name}</span>
             {running && <Spinner label="Running" />}
           </a>

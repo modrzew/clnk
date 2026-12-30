@@ -340,6 +340,7 @@ export function startApp({
         body.instructions === undefined
           ? ""
           : parseString(body.instructions, "instructions"),
+        parseIcon(body.icon),
       );
       return json({ project } satisfies CreateProjectResponse, 201);
     }
@@ -580,7 +581,16 @@ function parseUpdate(body: Record<string, unknown>): UpdateChatRequest {
       throw new HttpError(400, "archived must be a boolean");
     update.archived = body.archived;
   }
+  if (body.icon !== undefined) update.icon = parseIcon(body.icon);
   return update;
+}
+
+/** An icon is an emoji, or `lucide:<IconName>`, or null for none. */
+function parseIcon(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.length === 0 || value.length > 64)
+    throw new HttpError(400, "icon must be a string of at most 64 characters");
+  return value;
 }
 
 function parseProjectUpdate(
@@ -588,6 +598,7 @@ function parseProjectUpdate(
 ): UpdateProjectRequest {
   const update: UpdateProjectRequest = {};
   if (body.name !== undefined) update.name = parseString(body.name, "name");
+  if (body.icon !== undefined) update.icon = parseIcon(body.icon);
   if (body.instructions !== undefined)
     update.instructions = parseString(body.instructions, "instructions");
   if (body.archived !== undefined) {

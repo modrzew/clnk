@@ -14,6 +14,7 @@ import {
 const chat: ChatSummary = {
   id: "c1",
   title: "Hi",
+  icon: null,
   projectId: null,
   model: { provider: "p", id: "m" },
   status: "running",
