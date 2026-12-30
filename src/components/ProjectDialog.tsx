@@ -3,11 +3,13 @@ import type { ProjectSummary } from "../../shared/protocol";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { ErrorMessage } from "./ErrorMessage";
+import { IconPicker } from "./IconPicker";
 import styles from "./ProjectDialog.module.css";
 
 export interface ProjectFields {
   name: string;
   instructions: string;
+  icon: string | null;
 }
 
 interface ProjectDialogProps {
@@ -25,6 +27,7 @@ export function ProjectDialog({
 }: ProjectDialogProps) {
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
+  const [icon, setIcon] = useState<string | null>(project?.icon ?? null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,7 +37,7 @@ export function ProjectDialog({
     setSaving(true);
     setError(null);
     try {
-      await onSave({ name, instructions });
+      await onSave({ name, instructions, icon });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -59,6 +62,10 @@ export function ProjectDialog({
             onChange={(event) => setName(event.target.value)}
           />
         </label>
+        <div className={styles.field}>
+          <span className={styles.label}>Icon</span>
+          <IconPicker value={icon} onPick={setIcon} />
+        </div>
         <label className={styles.field}>
           <span className={styles.label}>Instructions</span>
           <span className={styles.hint}>

@@ -148,6 +148,7 @@ export function Sidebar({
             <LuCalendarClock size={13} aria-label="Started by a schedule" />
           </span>
         )}
+        {chat.icon && <span aria-hidden>{chat.icon}</span>}
         <span className={styles.chatTitle}>{chat.title}</span>
         {chat.status === "running" && <Spinner label="Running" />}
       </a>
@@ -198,6 +199,7 @@ export function Sidebar({
             )}
             onClick={go({ name: "project", projectId: project.id })}
           >
+            {project.icon && <span aria-hidden>{project.icon}</span>}
             <span className={styles.chatTitle}>{project.name}</span>
             {running && <Spinner label="Running" />}
           </a>

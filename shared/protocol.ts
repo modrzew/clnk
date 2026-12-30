@@ -176,6 +176,10 @@ export interface PendingRetry {
 export interface ChatSummary {
   id: string;
   title: string;
+  /**
+   * The chat's icon: an emoji from the picker, or null for none.
+   */
+  icon: string | null;
   /** The project the chat was started in, for good. Null for chats outside of projects. */
   projectId: string | null;
   model: ModelRef;
@@ -230,6 +234,8 @@ export interface UserSettings extends Record<OutputKind, ExpandMode> {
 export interface ProjectSummary {
   id: string;
   name: string;
+  /** As `ChatSummary.icon`. */
+  icon: string | null;
   /** Added to the system prompt of every chat in the project. Empty when there are none. */
   instructions: string;
   /** Archived projects are read-only: no new chats or artefact changes, and their chats can't be continued. */
@@ -447,6 +453,7 @@ export interface AbortResponse {
 export interface UpdateChatRequest {
   model?: ModelRef;
   archived?: boolean;
+  icon?: string | null;
 }
 
 export interface UpdateChatResponse {
@@ -473,6 +480,7 @@ export interface ProjectsResponse {
 export interface CreateProjectRequest {
   name: string;
   instructions?: string;
+  icon?: string | null;
 }
 
 export interface CreateProjectResponse {
@@ -484,6 +492,7 @@ export interface UpdateProjectRequest {
   name?: string;
   instructions?: string;
   archived?: boolean;
+  icon?: string | null;
 }
 
 export interface UpdateProjectResponse {

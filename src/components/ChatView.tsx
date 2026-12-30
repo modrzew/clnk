@@ -23,6 +23,7 @@ import { ContextMeter } from "./ContextMeter";
 import { Dialog } from "./Dialog";
 import { ErrorMessage } from "./ErrorMessage";
 import { Header } from "./Header";
+import { IconPickerButton } from "./IconPicker";
 import { ModelLabel, ModelSelect } from "./ModelSelect";
 import { Schedules, type SchedulesProps } from "./Schedules";
 import { Spinner } from "./Spinner";
@@ -150,6 +151,13 @@ export function ChatView({
               {scheduled && <span className={styles.dot} />}
             </span>
           </IconButton>
+        )}
+        {chat && (
+          <IconPickerButton
+            icon={chat.icon}
+            label="Set chat icon"
+            onPick={(icon) => act(() => client.updateChat(chatId, { icon }))}
+          />
         )}
         {chat && (
           <IconButton

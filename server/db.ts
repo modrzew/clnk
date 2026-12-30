@@ -30,6 +30,8 @@ export interface ChatRow {
   userId: string;
   projectId: string | null;
   title: string;
+  /** An emoji from the picker. Null for none. */
+  icon: string | null;
   model: ModelRef;
   /** Pi JSONL transcript, relative to the data dir. Null until the chat's Pi session is first opened. */
   sessionFile: string | null;
@@ -46,6 +48,7 @@ interface RawChatRow {
   user_id: string;
   project_id: string | null;
   title: string;
+  icon: string | null;
   model_provider: string;
   model_id: string;
   session_file: string | null;
@@ -62,6 +65,8 @@ export interface ProjectRow {
   id: string;
   userId: string;
   name: string;
+  /** An emoji from the picker. Null for none. */
+  icon: string | null;
   instructions: string;
   archivedAt: number | null;
   createdAt: number;
@@ -72,6 +77,7 @@ interface RawProjectRow {
   id: string;
   user_id: string;
   name: string;
+  icon: string | null;
   instructions: string;
   archived_at: number | null;
   created_at: number;
@@ -220,6 +226,8 @@ const MIGRATIONS = [
   CREATE INDEX schedules_due ON schedules (next_run_at) WHERE paused = 0;
   -- Kept when the schedule is deleted, as a record of where the chat came from.
   ALTER TABLE chats ADD COLUMN schedule_id TEXT;`,
+  `ALTER TABLE chats ADD COLUMN icon TEXT;
+  ALTER TABLE projects ADD COLUMN icon TEXT;`,
 ];
 
 export class Db {
@@ -362,6 +370,10 @@ export class Db {
     this.db.query("UPDATE chats SET title = ? WHERE id = ?").run(title, chatId);
   }
 
+  setIcon(chatId: string, icon: string | null) {
+    this.db.query("UPDATE chats SET icon = ? WHERE id = ?").run(icon, chatId);
+  }
+
   setModel(chatId: string, model: ModelRef) {
     this.db
       .query("UPDATE chats SET model_provider = ?, model_id = ? WHERE id = ?")
@@ -422,13 +434,14 @@ export class Db {
   insertProject(project: ProjectRow) {
     this.db
       .query(
-        `INSERT INTO projects (id, user_id, name, instructions, archived_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (id, user_id, name, icon, instructions, archived_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         project.id,
         project.userId,
         project.name,
+        project.icon,
         project.instructions,
         project.archivedAt,
         project.createdAt,
@@ -440,10 +453,11 @@ export class Db {
   updateProject(project: ProjectRow) {
     this.db
       .query(
-        "UPDATE projects SET name = ?, instructions = ?, archived_at = ?, updated_at = ? WHERE id = ?",
+        "UPDATE projects SET name = ?, icon = ?, instructions = ?, archived_at = ?, updated_at = ? WHERE id = ?",
       )
       .run(
         project.name,
+        project.icon,
         project.instructions,
         project.archivedAt,
         project.updatedAt,
@@ -710,6 +724,7 @@ function toChatRow(row: RawChatRow): ChatRow {
     userId: row.user_id,
     projectId: row.project_id,
     title: row.title,
+    icon: row.icon,
     model: { provider: row.model_provider, id: row.model_id },
     sessionFile: row.session_file,
     archivedAt: row.archived_at,
@@ -738,6 +753,7 @@ function toProjectRow(row: RawProjectRow): ProjectRow {
     id: row.id,
     userId: row.user_id,
     name: row.name,
+    icon: row.icon,
     instructions: row.instructions,
     archivedAt: row.archived_at,
     createdAt: row.created_at,

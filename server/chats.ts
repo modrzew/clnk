@@ -160,6 +160,7 @@ export class ChatService {
       projectId: projectId ?? null,
       title:
         scheduled?.title ?? titleFrom(message.trim() ? message : files[0].name),
+      icon: null,
       model,
       sessionFile: null,
       archivedAt: null,
@@ -253,6 +254,7 @@ export class ChatService {
         chatId,
         update.archived ? (chat.archivedAt ?? Date.now()) : null,
       );
+    if (update.icon !== undefined) this.options.db.setIcon(chatId, update.icon);
     this.publishChat(chatId);
     return this.summary(this.getChat(userId, chatId));
   }
@@ -878,6 +880,7 @@ export class ChatService {
     return {
       id: chat.id,
       title: chat.title,
+      icon: chat.icon,
       projectId: chat.projectId,
       model: chat.model,
       status: this.status(chat.id),

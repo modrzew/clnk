@@ -59,12 +59,14 @@ export class ProjectService {
     userId: string,
     name: string,
     instructions: string,
+    icon: string | null = null,
   ): ProjectSummary {
     const now = Date.now();
     const project: ProjectRow = {
       id: randomUUID(),
       userId,
       name: projectName(name),
+      icon,
       instructions: instructions.trim(),
       archivedAt: null,
       createdAt: now,
@@ -82,6 +84,7 @@ export class ProjectService {
     const project = this.getProject(userId, projectId);
     const updated: ProjectRow = { ...project, updatedAt: Date.now() };
     if (update.name !== undefined) updated.name = projectName(update.name);
+    if (update.icon !== undefined) updated.icon = update.icon;
     if (update.instructions !== undefined)
       updated.instructions = update.instructions.trim();
     if (update.archived !== undefined)
@@ -321,6 +324,7 @@ export class ProjectService {
     return {
       id: project.id,
       name: project.name,
+      icon: project.icon,
       instructions: project.instructions,
       archived: project.archivedAt !== null,
       artefacts: this.listArtefacts(project),

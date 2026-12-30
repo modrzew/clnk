@@ -7,7 +7,13 @@ import styles from "./Dialog.module.css";
 interface DialogProps {
   open: boolean;
   onClose: () => void;
-  title: string;
+  /**
+   * The dialog's title. Omit it for dialogs that close on a click outside, and give `label`
+   * instead; then there is no header at all.
+   */
+  title?: string;
+  /** The accessible name of a dialog without a visible title. */
+  label?: string;
   /**
    * "large" is for dialogs whose content is laid out in parts of its own, e.g. sections: wider, and
    * fixed in size so it doesn't jump as the content changes. Nearly full screen on narrow screens.
@@ -23,6 +29,7 @@ export function Dialog({
   open,
   onClose,
   title,
+  label,
   size = "normal",
   closeButton,
   children,
@@ -42,7 +49,8 @@ export function Dialog({
     <dialog
       ref={ref}
       className={cx(styles.dialog, size === "large" && styles.large)}
-      aria-labelledby={titleId}
+      aria-labelledby={title !== undefined ? titleId : undefined}
+      aria-label={title !== undefined ? undefined : label}
       // React passes on close events of dialogs opened from this one's content.
       onClose={(event) => {
         if (event.target === ref.current) onClose();
@@ -58,16 +66,18 @@ export function Dialog({
       }}
     >
       <div className={styles.content}>
-        <div className={styles.header}>
-          <h2 id={titleId}>{title}</h2>
-          {closeButton && (
-            <span className={styles.close}>
-              <IconButton aria-label="Close" title="Close" onClick={onClose}>
-                <LuX size={18} aria-hidden />
-              </IconButton>
-            </span>
-          )}
-        </div>
+        {title !== undefined && (
+          <div className={styles.header}>
+            <h2 id={titleId}>{title}</h2>
+            {closeButton && (
+              <span className={styles.close}>
+                <IconButton aria-label="Close" title="Close" onClick={onClose}>
+                  <LuX size={18} aria-hidden />
+                </IconButton>
+              </span>
+            )}
+          </div>
+        )}
         {children}
       </div>
     </dialog>
