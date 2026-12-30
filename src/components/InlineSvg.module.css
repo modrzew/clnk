@@ -9,3 +9,22 @@
   max-width: 100%;
   height: auto;
 }
+
+/* Colour contract for the agent's SVGs, the classes server/pi.ts tells it to use: they follow the
+   light/dark theme. The app's CSS variables (--text, --border, --accent, --ok, …) also work from a
+   style attribute inside the SVG. */
+.svg :global(.fg) {
+  fill: var(--text);
+}
+
+.svg :global(.muted) {
+  fill: var(--text-muted);
+}
+
+.svg :global(.bg) {
+  fill: var(--bg-raised);
+}
+
+.svg :global(.accent) {
+  fill: var(--accent);
+}
