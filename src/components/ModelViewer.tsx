@@ -1,24 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlwaysStencilFunc,
+  BackSide,
   Box3,
   Color,
+  DecrementWrapStencilOp,
   DirectionalLight,
   DoubleSide,
   EdgesGeometry,
+  FrontSide,
   GridHelper,
   Group,
   HemisphereLight,
+  IncrementWrapStencilOp,
   LineBasicMaterial,
   LineSegments,
   MOUSE,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
+  NotEqualStencilFunc,
   OrthographicCamera,
   Plane,
+  PlaneGeometry,
   Raycaster,
+  ReplaceStencilOp,
   Scene,
+  type Side,
   Sphere,
+  type StencilOp,
   Vector2,
   Vector3,
   WebGLRenderer,
@@ -76,7 +86,6 @@ const MAX_CREASED_TRIANGLES = 300_000;
 const FIT_MARGIN = 1.15;
 /** How many times larger or smaller a new model gets before the view is fitted to it again. */
 const REFIT_GROWTH = 3;
-const MODEL_COLOR = 0x9aa7b5;
 /** What each part of a model gets in turn, so its pieces read as separate things. */
 const PART_COLORS = [
   0x4f83c4, 0xd08a3c, 0x59a06a, 0xc25c5c, 0x8a6bc4, 0x3fa0a0, 0xbda23e,
@@ -89,6 +98,15 @@ interface Part {
   mesh: Mesh;
   edges: LineSegments | null;
   material: MeshStandardMaterial;
+  /** The passes that fill in what a section plane cuts through this part. */
+  cut: Cut;
+}
+
+/** Counting a part's faces into the stencil buffer, and the cross-section they mark out. */
+interface Cut {
+  back: Mesh;
+  front: Mesh;
+  cap: Mesh;
 }
 
 interface Colors {
@@ -105,9 +123,23 @@ function readColors(): Colors {
   };
 }
 
+/**
+ * The crease lines, in whatever stands out against the canvas: black on a light scheme, white on a
+ * dark one. Read off the background rather than the scheme, as not every webview reports `color-scheme`.
+ */
+function contourColor(background: string): number {
+  const value = parseInt(background.slice(1), 16);
+  if (!Number.isFinite(value)) return 0x000000;
+  const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128 ? 0xffffff : 0x000000;
+}
+
 /** Draws a model with an orthographic camera, Z up, and keeps the view between models unless it changed size. */
 class ModelScene {
-  private readonly renderer = new WebGLRenderer({ antialias: true });
+  private readonly renderer = new WebGLRenderer({
+    antialias: true,
+    stencil: true,
+  });
   private readonly scene = new Scene();
   private readonly camera = new OrthographicCamera();
   private readonly controls: OrbitControls;
@@ -164,11 +196,9 @@ class ModelScene {
     this.colors = colors;
     this.scene.background = new Color(colors.background);
     if (this.grid) this.grid.material.color.set(colors.border);
+    const contour = new Color(contourColor(colors.background));
     for (const { edges } of this.parts)
-      if (edges)
-        (edges.material as LineBasicMaterial).color.copy(
-          new Color(colors.background).lerp(new Color(0x000000), 0.5),
-        );
+      if (edges) (edges.material as LineBasicMaterial).color.copy(contour);
     this.requestFrame();
   }
 
@@ -212,8 +242,8 @@ class ModelScene {
     this.highlight(-1);
     this.parts.forEach((part, i) => {
       part.mesh.visible = index === null || index === i;
-      if (part.edges) part.edges.visible = part.mesh.visible;
     });
+    this.applySection();
     this.requestFrame();
   }
 
@@ -256,9 +286,15 @@ class ModelScene {
     disposeChildren(this.drawn);
     this.grid = null;
     this.hovered = -1;
+    // Every cross-section is the same quad, laid on whichever plane is doing the cutting.
+    const reach = this.sphere.radius * 4;
+    const capGeometry = new PlaneGeometry(reach, reach);
+    const contour = new Color(
+      contourColor(this.colors?.background ?? "#000000"),
+    );
     this.parts = parts.map((part, index) => {
       const { geometry } = part;
-      const material = materialFor(part, index, parts.length);
+      const material = materialFor(part, index);
       const mesh = new Mesh(geometry, material);
       this.drawn.add(mesh);
       let edges: LineSegments | null = null;
@@ -266,17 +302,14 @@ class ModelScene {
         geometry.getAttribute("position").count / 3 <=
         MAX_CREASED_TRIANGLES
       ) {
-        const color = new Color(this.colors?.background ?? "#000000").lerp(
-          new Color(0x000000),
-          0.5,
-        );
         edges = new LineSegments(
           new EdgesGeometry(geometry, CREASE_DEGREES),
-          new LineBasicMaterial({ color }),
+          new LineBasicMaterial({ color: contour }),
         );
         this.drawn.add(edges);
       }
-      return { mesh, edges, material };
+      const cut = this.makeCut(mesh, material, capGeometry, index);
+      return { mesh, edges, material, cut };
     });
     this.applySection();
     this.grid = this.makeGrid();
@@ -284,20 +317,84 @@ class ModelScene {
     this.requestFrame();
   }
 
+  /**
+   * The passes that fill in what a section plane cuts through a part. Its back faces count up into the
+   * stencil buffer and its front faces count down, so a pixel on the plane is left odd exactly where a
+   * sight-line runs inside the solid. That is also how a hollow part stays hollow: a line crossing its
+   * walls twice counts back to even, so only the walls themselves fill in.
+   *
+   * shortcut: it counts winding, so a model with faces wound both ways fills in patchily. Detect and
+   * repair the winding first if a scanned model ever sections badly.
+   */
+  private makeCut(
+    mesh: Mesh,
+    material: MeshStandardMaterial,
+    capGeometry: PlaneGeometry,
+    index: number,
+  ): Cut {
+    // Each part counts from an empty buffer and clears it once drawn, so parts don't bleed into each other.
+    const order = index * 3;
+    const back = new Mesh(
+      mesh.geometry,
+      countMaterial(BackSide, IncrementWrapStencilOp),
+    );
+    const front = new Mesh(
+      mesh.geometry,
+      countMaterial(FrontSide, DecrementWrapStencilOp),
+    );
+    back.renderOrder = order + 1;
+    front.renderOrder = order + 2;
+    const cap = new Mesh(
+      capGeometry,
+      new MeshStandardMaterial({
+        color: material.color,
+        roughness: 0.9,
+        metalness: 0,
+        side: DoubleSide,
+        stencilWrite: true,
+        stencilRef: 0,
+        stencilFunc: NotEqualStencilFunc,
+        stencilFail: ReplaceStencilOp,
+        stencilZFail: ReplaceStencilOp,
+        stencilZPass: ReplaceStencilOp,
+      }),
+    );
+    cap.renderOrder = order + 3;
+    cap.onAfterRender = () => this.renderer.clearStencil();
+    this.drawn.add(back, front, cap);
+    return { back, front, cap };
+  }
+
   private applySection(): void {
     const plane = this.plane();
-    for (const { edges, material } of this.parts) {
+    for (const { mesh, edges, material, cut } of this.parts) {
       material.clippingPlanes = plane;
       material.needsUpdate = true;
-      if (edges) (edges.material as LineBasicMaterial).clippingPlanes = plane;
+      if (edges) {
+        (edges.material as LineBasicMaterial).clippingPlanes = plane;
+        edges.visible = mesh.visible;
+      }
+      const on = plane !== null && mesh.visible;
+      cut.back.visible = on;
+      cut.front.visible = on;
+      cut.cap.visible = on;
+      if (!on) continue;
+      const [only] = plane;
+      for (const pass of [cut.back, cut.front]) {
+        const counting = pass.material as MeshBasicMaterial;
+        counting.clippingPlanes = [only];
+        counting.needsUpdate = true;
+      }
+      cut.cap.position.copy(only.coplanarPoint(new Vector3()));
+      cut.cap.lookAt(
+        cut.cap.position.x - only.normal.x,
+        cut.cap.position.y - only.normal.y,
+        cut.cap.position.z - only.normal.z,
+      );
     }
   }
 
-  /**
-   * A plane through the middle of the model, cutting away the half behind it.
-   * shortcut: the cut isn't capped, so a solid shows its hollow inside rather than a filled cross-section.
-   * Cap it with stencil buffers if that ever matters.
-   */
+  /** A plane through the middle of the model, cutting away the half behind it. */
   private plane(): Plane[] | null {
     if (this.section === "off") return null;
     const plane = new Plane(new Vector3(...SECTION_AXES[this.section]), 0);
@@ -422,12 +519,24 @@ function disposeChildren(group: Group): void {
   }
 }
 
+/** A pass that only counts a part's faces into the stencil buffer, and draws nothing itself. */
+function countMaterial(side: Side, op: StencilOp): MeshBasicMaterial {
+  return new MeshBasicMaterial({
+    side,
+    depthWrite: false,
+    // Counts every face along the sight-line, whether or not something nearer hides it.
+    depthTest: false,
+    colorWrite: false,
+    stencilWrite: true,
+    stencilFunc: AlwaysStencilFunc,
+    stencilFail: op,
+    stencilZFail: op,
+    stencilZPass: op,
+  });
+}
+
 /** The file's own material when it has one, and a colour of ours when it doesn't. */
-function materialFor(
-  part: ModelPart,
-  index: number,
-  total: number,
-): MeshStandardMaterial {
+function materialFor(part: ModelPart, index: number): MeshStandardMaterial {
   const file = part.material;
   if (file instanceof MeshStandardMaterial) {
     const material = file.clone();
@@ -443,7 +552,7 @@ function materialFor(
     // glTF only ever hands back these two, and only they carry a colour.
     color:
       (file instanceof MeshBasicMaterial ? file.color : undefined) ??
-      (total > 1 ? PART_COLORS[index % PART_COLORS.length] : MODEL_COLOR),
+      PART_COLORS[index % PART_COLORS.length],
     roughness: 0.75,
     metalness: 0.05,
     side: DoubleSide,
