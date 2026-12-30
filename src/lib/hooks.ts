@@ -178,6 +178,8 @@ export function useTranscript(
       dispatch(batch);
     };
     const offMessage = client.onMessage((msg) => {
+      // Subagent transcripts have their own hook.
+      if (msg.type === "subagent_transcript") return;
       const id =
         msg.type === "snapshot"
           ? msg.chat.id
@@ -195,6 +197,34 @@ export function useTranscript(
       unsubscribe();
     };
   }, [client, chatId]);
+  return state;
+}
+
+/** Live transcript of one subagent. Empty until the first `subagent_transcript` arrives. */
+export function useSubagentTranscript(
+  client: BackendClient,
+  chatId: string,
+  subagentId: string,
+): TranscriptState {
+  const [state, setState] = useState<TranscriptState>(emptyTranscript);
+  useEffect(() => {
+    const offMessage = client.onMessage((msg) => {
+      if (msg.type !== "subagent_transcript") return;
+      if (msg.chatId !== chatId || msg.subagentId !== subagentId) return;
+      setState((prev) => ({
+        ...emptyTranscript,
+        loaded: true,
+        messages: msg.append
+          ? [...prev.messages, ...msg.messages]
+          : msg.messages,
+      }));
+    });
+    const unsubscribe = client.subscribeSubagent(chatId, subagentId);
+    return () => {
+      offMessage();
+      unsubscribe();
+    };
+  }, [client, chatId, subagentId]);
   return state;
 }
 

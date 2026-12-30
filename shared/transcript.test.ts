@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ChatSummary,
   ServerMessage,
+  SubagentSummary,
 } from "./protocol";
 import {
   applyServerMessage,
@@ -43,6 +44,7 @@ const snapshot: ServerMessage = {
   queued: [],
   activity: null,
   retry: null,
+  subagents: [],
 };
 
 function apply(...messages: ServerMessage[]): TranscriptState {
@@ -66,7 +68,35 @@ describe("applyServerMessage", () => {
       activity: null,
       retry: null,
       error: null,
+      subagents: [],
     });
+  });
+
+  test("keeps the subagents until the backend sends them again", () => {
+    const subagent: SubagentSummary = {
+      id: "a1",
+      name: "scout: Look around",
+      status: "running",
+      error: null,
+      startedAt: 1,
+    };
+    const running: ServerMessage = {
+      type: "subagents",
+      chatId: "c1",
+      subagents: [subagent],
+    };
+    expect(
+      apply(snapshot, running, {
+        type: "run_error",
+        chatId: "c1",
+        error: "boom",
+      }).subagents,
+    ).toEqual([subagent]);
+    const idle = { ...subagent, status: "idle" as const };
+    expect(
+      apply(snapshot, running, { ...running, subagents: [idle] }).subagents,
+    ).toEqual([idle]);
+    expect(apply(snapshot, running, snapshot).subagents).toEqual([]);
   });
 
   test("builds the streaming message from blocks and deltas", () => {

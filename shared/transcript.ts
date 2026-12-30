@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   PendingRetry,
   ServerMessage,
+  SubagentSummary,
 } from "./protocol";
 
 /** What a client knows about one chat's transcript. */
@@ -23,6 +24,8 @@ export interface TranscriptState {
   retry: PendingRetry | null;
   /** Last run failure that has no assistant message to show it in. */
   error: string | null;
+  /** The agents Pi started from the chat, oldest first. */
+  subagents: SubagentSummary[];
 }
 
 export const emptyTranscript: TranscriptState = {
@@ -34,6 +37,7 @@ export const emptyTranscript: TranscriptState = {
   activity: null,
   retry: null,
   error: null,
+  subagents: [],
 };
 
 /** Applies a server message that belongs to this chat. Callers filter by chat id. */
@@ -52,6 +56,8 @@ export function applyServerMessage(
         activity: msg.activity,
         retry: msg.retry,
         error: null,
+        // Backends older than the app don't send them.
+        subagents: msg.subagents ?? [],
       };
     case "message": {
       const { message } = msg;
@@ -102,6 +108,8 @@ export function applyServerMessage(
       return { ...state, activity: msg.activity };
     case "retry":
       return { ...state, retry: msg.retry };
+    case "subagents":
+      return { ...state, subagents: msg.subagents };
     case "run_error":
       return {
         ...state,

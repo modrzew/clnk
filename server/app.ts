@@ -54,6 +54,8 @@ import { ScheduleService } from "./schedules";
 interface SocketData {
   /** Null without a valid token: the socket is closed as soon as it opens. */
   session: Session | null;
+  /** Transcript watches this socket started, by chat and subagent id. */
+  watches: Map<string, () => void>;
 }
 
 export interface AppOptions {
@@ -161,7 +163,8 @@ export function startApp({
     if (path === "/api/ws" && method === "GET") {
       // Upgraded without a session too, to be closed with a code that tells the client why. Browsers
       // don't show why an upgrade failed.
-      if (srv.upgrade(req, { data: { session } })) return undefined;
+      if (srv.upgrade(req, { data: { session, watches: new Map() } }))
+        return undefined;
       throw new HttpError(400, "Expected a WebSocket upgrade");
     }
     if (!session) throw new HttpError(401, "Log in first");
@@ -465,6 +468,8 @@ export function startApp({
       },
       close(ws) {
         sockets.delete(ws);
+        for (const stop of ws.data.watches.values()) stop();
+        ws.data.watches.clear();
       },
       message(ws, raw) {
         const { session } = ws.data;
@@ -484,6 +489,23 @@ export function startApp({
           ws.subscribe(chatTopic(msg.chatId));
         } else if (msg.type === "unsubscribe") {
           ws.unsubscribe(chatTopic(msg.chatId));
+        } else if (
+          msg.type === "subscribe_subagent" ||
+          msg.type === "unsubscribe_subagent"
+        ) {
+          const key = `${msg.chatId} ${msg.subagentId}`;
+          ws.data.watches.get(key)?.();
+          ws.data.watches.delete(key);
+          if (msg.type === "unsubscribe_subagent") return;
+          const stop = chats.watchSubagent(
+            session.user.id,
+            msg.chatId,
+            msg.subagentId,
+            (message) => send(ws, message),
+          );
+          if (!stop)
+            return send(ws, { type: "error", error: "Subagent not found" });
+          ws.data.watches.set(key, stop);
         }
       },
     },

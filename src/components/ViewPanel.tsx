@@ -1,17 +1,10 @@
 import { isTauri } from "@tauri-apps/api/core";
-import {
-  Component,
-  type KeyboardEvent,
-  type PointerEvent,
-  type ReactNode,
-  Suspense,
-} from "react";
+import { Component, type ReactNode, Suspense } from "react";
 import type { ViewMessage } from "../../shared/protocol";
-import { cx } from "../lib/cx";
-import { PANEL_WIDTH, setPanelWidth, usePanelWidth } from "../lib/panel";
 import { VIEWERS } from "../lib/viewers";
 import { LinkButton } from "./Button";
 import { ErrorMessage } from "./ErrorMessage";
+import { SidePanel } from "./SidePanel";
 import { Spinner } from "./Spinner";
 import styles from "./ViewPanel.module.css";
 
@@ -33,40 +26,35 @@ export function ViewPanel({
   covers,
   onShowLatest,
 }: ViewPanelProps) {
-  const width = usePanelWidth();
+  const show = view && fileUrl;
   return (
-    <aside
-      className={cx(styles.panel, covers && styles.covers)}
-      style={covers ? undefined : { width: `${width}%` }}
-      aria-label="Side panel"
+    <SidePanel
+      covers={covers}
+      title={show ? view.title : undefined}
+      actions={
+        show && onShowLatest ? (
+          <LinkButton onClick={onShowLatest}>Show latest</LinkButton>
+        ) : undefined
+      }
     >
-      {!covers && <ResizeHandle width={width} />}
-      {view && fileUrl ? (
-        <>
-          <div className={styles.header}>
-            <h2 className={styles.title}>{view.title}</h2>
-            {onShowLatest && (
-              <LinkButton onClick={onShowLatest}>Show latest</LinkButton>
-            )}
-          </div>
-          <div className={styles.view}>
-            <ViewerBoundary view={view} fileUrl={fileUrl}>
-              <Suspense
-                fallback={
-                  <div className={styles.note}>
-                    <Spinner />
-                  </div>
-                }
-              >
-                <Viewer view={view} fileUrl={fileUrl} />
-              </Suspense>
-            </ViewerBoundary>
-          </div>
-        </>
+      {show ? (
+        <div className={styles.view}>
+          <ViewerBoundary view={view} fileUrl={fileUrl}>
+            <Suspense
+              fallback={
+                <div className={styles.note}>
+                  <Spinner />
+                </div>
+              }
+            >
+              <Viewer view={view} fileUrl={fileUrl} />
+            </Suspense>
+          </ViewerBoundary>
+        </div>
       ) : (
         <div className={styles.note}>Nothing to show yet.</div>
       )}
-    </aside>
+    </SidePanel>
   );
 }
 
@@ -141,44 +129,4 @@ class ViewerBoundary extends Component<
       </div>
     );
   }
-}
-
-const KEY_STEP = 2;
-
-/** The panel's edge, which sets its width when dragged, or with the arrow keys. */
-function ResizeHandle({ width }: { width: number }) {
-  function onPointerMove(event: PointerEvent<HTMLDivElement>) {
-    const handle = event.currentTarget;
-    if (!handle.hasPointerCapture(event.pointerId)) return;
-    const chat = handle.parentElement?.parentElement?.getBoundingClientRect();
-    if (chat) setPanelWidth(((chat.right - event.clientX) / chat.width) * 100);
-  }
-
-  function onKeyDown(event: KeyboardEvent) {
-    const direction = { ArrowLeft: 1, ArrowRight: -1 }[event.key];
-    if (!direction) return;
-    event.preventDefault();
-    setPanelWidth(width + direction * KEY_STEP);
-  }
-
-  return (
-    <div
-      className={styles.handle}
-      role="separator"
-      aria-label="Resize the side panel"
-      aria-orientation="vertical"
-      aria-valuenow={Math.round(width)}
-      aria-valuemin={PANEL_WIDTH.min}
-      aria-valuemax={PANEL_WIDTH.max}
-      tabIndex={0}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        // Or dragging selects text.
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={onPointerMove}
-      onKeyDown={onKeyDown}
-    />
-  );
 }

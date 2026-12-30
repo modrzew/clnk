@@ -165,6 +165,21 @@ export interface ContextUsage {
   contextWindow: number;
 }
 
+/**
+ * An agent Pi started from a chat, with the pi-subagents extension. It has a Pi session of its own, which
+ * clients can only watch.
+ */
+export interface SubagentSummary {
+  /** Unique within the chat. */
+  id: string;
+  /** The name of its session, like "scout: Find the callers". */
+  name: string;
+  status: ChatStatus;
+  /** Why it failed. Null when it didn't. */
+  error: string | null;
+  startedAt: number;
+}
+
 /** Pi is waiting to send a model request again that failed, e.g. because the model's host is unreachable. */
 export interface PendingRetry {
   /** Why the last attempt failed. */
@@ -614,7 +629,10 @@ export const UNAUTHORIZED_CLOSE_CODE = 4401;
 
 export type ClientMessage =
   | { type: "subscribe"; chatId: string }
-  | { type: "unsubscribe"; chatId: string };
+  | { type: "unsubscribe"; chatId: string }
+  /** Answered with a `subagent_transcript`, and with another whenever the subagent's transcript changes. */
+  | { type: "subscribe_subagent"; chatId: string; subagentId: string }
+  | { type: "unsubscribe_subagent"; chatId: string; subagentId: string };
 
 export type ServerMessage =
   /** First message on every connection: who is logged in. */
@@ -677,6 +695,7 @@ export type ServerMessage =
       queued: string[];
       activity: string | null;
       retry: PendingRetry | null;
+      subagents: SubagentSummary[];
     }
   /** A finished message was appended. An assistant message replaces the streaming one. */
   | { type: "message"; chatId: string; message: ChatMessage }
@@ -705,6 +724,19 @@ export type ServerMessage =
   | { type: "activity"; chatId: string; activity: string | null }
   /** Pi is waiting to retry a failed model request, or (null) no longer is. */
   | { type: "retry"; chatId: string; retry: PendingRetry | null }
+  /** All of the chat's subagents, oldest first. Sent when one starts or changes. */
+  | { type: "subagents"; chatId: string; subagents: SubagentSummary[] }
+  /**
+   * The transcript of a subagent, for clients subscribed to it. `append` adds to the messages sent before.
+   * It only has finished messages. Empty when the subagent's session wasn't saved, or is gone.
+   */
+  | {
+      type: "subagent_transcript";
+      chatId: string;
+      subagentId: string;
+      messages: ChatMessage[];
+      append: boolean;
+    }
   /** A failed reply that Pi left out of the context to try again. It's dropped from the transcript too. */
   | { type: "message_removed"; chatId: string; timestamp: number }
   /** A run failed without producing an assistant error message. */

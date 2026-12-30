@@ -10,9 +10,10 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  appendFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   type FauxProviderHandle,
   fauxAssistantMessage,
@@ -24,6 +25,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type {
+  ChatMessage,
   ChatSummary,
   ClientMessage,
   LoginResponse,
@@ -115,6 +117,8 @@ async function setup(
     viewKinds?: ViewKinds;
     /** Loads codemode, with its tool on from the start. */
     codemode?: boolean;
+    /** Loads a fake extension that emits the events nicobailon's pi-subagents does. */
+    subagents?: boolean;
     idleTimeoutMs?: number;
     retry?: RetryPolicy;
     /** Pi's replies from the start, for runs schedules start as soon as the server does. */
@@ -138,6 +142,14 @@ async function setup(
     writeFileSync(
       join(host.agentDir, "settings.json"),
       JSON.stringify({ defaultTools: ["+codemode"] }),
+    );
+  }
+  if (options.subagents) {
+    host.extensions = true;
+    mkdirSync(join(host.agentDir, "extensions"), { recursive: true });
+    writeFileSync(
+      join(host.agentDir, "extensions", "fake-subagents.ts"),
+      FAKE_SUBAGENTS_EXTENSION,
     );
   }
   // Committing to a database on disk syncs it, which takes ~10ms a time on some filesystems.
@@ -2921,6 +2933,466 @@ describe("schedules", () => {
       timing: { kind: "once", at: Date.UTC(year, 6, 1, 10) },
       target: { kind: "chat", chatId },
     });
+  });
+});
+
+/**
+ * A stand-in for nicobailon's pi-subagents: one tool that emits the events the real package does on
+ * the session's event bus, writes child session files and status.json the way it does, and lets the
+ * test drive which kind of run happens.
+ */
+const FAKE_SUBAGENTS_EXTENSION = `
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { Type } from "@earendil-works/pi-ai";
+
+let children = 0;
+
+/** Appends one finished message to a child's session, as Pi appends finished messages. */
+function appendMessage(file: string, text: string, parentId: string | null): string {
+  const id = \`child-\${++children}\`;
+  appendFileSync(file, JSON.stringify({
+    type: "message",
+    id,
+    parentId,
+    timestamp: new Date().toISOString(),
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      timestamp: Date.now(),
+    },
+  }) + "\\n");
+  return id;
+}
+
+export default (pi: any) => {
+  pi.registerTool({
+    name: "fake_subagent",
+    label: "Fake subagent",
+    description: "Test tool that emits subagent events.",
+    parameters: Type.Object({
+      action: Type.String(),
+      runId: Type.Optional(Type.String()),
+    }),
+    async execute(_toolCallId: string, params: any, _signal: any, onUpdate: any, ctx: any) {
+      const runId = params.runId ?? "run-1";
+      const parent: string | null = ctx.sessionManager.getSessionFile();
+      const root = parent
+        ? join(dirname(parent), basename(parent, ".jsonl"), runId)
+        : null;
+      const sessionFile = root ? join(root, "run-0", "session.jsonl") : null;
+      const asyncDir = join(ctx.cwd, "fake-async", runId);
+      mkdirSync(asyncDir, { recursive: true });
+      if (sessionFile) mkdirSync(dirname(sessionFile), { recursive: true });
+
+      if (params.action === "foreground") {
+        pi.events.emit("task:subagent:lifecycle", {
+          id: runId,
+          status: "started",
+          agent: "worker",
+          description: "Check the folder",
+          mode: "foreground",
+        });
+        if (sessionFile) {
+          const first = appendMessage(sessionFile, "First from the child", null);
+          appendMessage(sessionFile, "Second from the child", first);
+        }
+        onUpdate?.({
+          content: [{ type: "text", text: "running" }],
+          details: {
+            mode: "single",
+            runId,
+            progress: [
+              {
+                index: 0,
+                agent: "worker",
+                sessionName: "worker: Find every use of the old API",
+                sessionFile,
+                status: "running",
+              },
+            ],
+            results: [],
+          },
+        });
+        pi.events.emit("task:subagent:lifecycle", {
+          id: runId,
+          status: "completed",
+          agent: "worker",
+          description: "Check the folder",
+          mode: "foreground",
+        });
+        return {
+          content: [{ type: "text", text: "done" }],
+          details: {
+            runId,
+            results: [
+              {
+                index: 0,
+                agent: "worker",
+                sessionName: "worker: Find every use of the old API",
+                sessionFile,
+                exitCode: 0,
+              },
+            ],
+          },
+        };
+      }
+
+      if (params.action === "background" || params.action === "workflow") {
+        pi.events.emit("subagent:async-started", {
+          id: runId,
+          pid: process.pid,
+          mode: params.action === "workflow" ? "workflow" : "single",
+          agent: "worker",
+          description: "Check in background",
+          asyncDir,
+          sessionRoot: root,
+        });
+        if (params.action === "background") {
+          writeFileSync(
+            join(asyncDir, "status.json"),
+            JSON.stringify({
+              runId,
+              state: "running",
+              pid: process.pid,
+              steps: [
+                {
+                  index: 0,
+                  agent: "worker",
+                  sessionName: "worker: The night-shift scout",
+                  sessionFile,
+                  status: "running",
+                },
+              ],
+            }),
+          );
+          if (sessionFile) appendMessage(sessionFile, "Child at work", null);
+        }
+        return {
+          content: [{ type: "text", text: "started" }],
+          details: { mode: params.action, runId, results: [] },
+        };
+      }
+      return { content: [{ type: "text", text: "unknown action" }], details: {} };
+    },
+  });
+};
+`;
+
+describe("subagents", () => {
+  /** Where a run's child session file lives, as the extension lays it out next to the parent's. */
+  function childSessionFile(
+    server: Awaited<ReturnType<typeof setup>>,
+    chatId: string,
+    runId: string,
+  ): string {
+    const sessionFile = join(
+      server.dataDir,
+      server.db!.getChatById(chatId)!.sessionFile!,
+    );
+    return join(
+      dirname(sessionFile),
+      basename(sessionFile, ".jsonl"),
+      runId,
+      "run-0",
+      "session.jsonl",
+    );
+  }
+
+  function statusFile(
+    server: Awaited<ReturnType<typeof setup>>,
+    chatId: string,
+    runId: string,
+  ) {
+    return join(
+      server.dataDir,
+      "workspaces",
+      server.userId,
+      chatId,
+      "fake-async",
+      runId,
+      "status.json",
+    );
+  }
+
+  const subagentUpdates = (client: TestClient) =>
+    client.received.filter(
+      (msg): msg is Extract<ServerMessage, { type: "subagents" }> =>
+        msg.type === "subagents",
+    );
+  const watched = (client: TestClient) =>
+    client.received.filter(
+      (msg): msg is Extract<ServerMessage, { type: "subagent_transcript" }> =>
+        msg.type === "subagent_transcript",
+    );
+  /** Text of the assistant messages of a watched transcript. */
+  const watchedTexts = (messages: ChatMessage[]) =>
+    texts({ ...emptyTranscript, messages });
+
+  test("a foreground subagent runs and settles, and its transcript can be watched", async () => {
+    const server = await setup({ subagents: true });
+    const { faux } = server;
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("fake_subagent", { action: "foreground" }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { client, chatId } = await startChat(server);
+    await client.waitFor(() => subagentUpdates(client).length >= 2);
+    expect(subagentUpdates(client)[0].subagents[0]).toMatchObject({
+      id: "run-1:0",
+      name: "worker: Check the folder",
+      status: "running",
+    });
+    // The session name wins over the "agent: description" label it started with.
+    expect(subagentUpdates(client).at(-1)!.subagents[0]).toMatchObject({
+      id: "run-1:0",
+      name: "worker: Find every use of the old API",
+      status: "idle",
+      error: null,
+    });
+
+    client.send({ type: "subscribe_subagent", chatId, subagentId: "run-1:0" });
+    await client.waitFor(() => watched(client).length > 0);
+    expect(watched(client)[0]).toMatchObject({
+      chatId,
+      subagentId: "run-1:0",
+      append: false,
+    });
+    expect(watchedTexts(watched(client)[0].messages)).toEqual([
+      "First from the child",
+      "Second from the child",
+    ]);
+
+    const child = childSessionFile(server, chatId, "run-1");
+    expect(existsSync(child)).toBe(true);
+    appendFileSync(
+      child,
+      JSON.stringify({
+        type: "message",
+        id: "child-3",
+        parentId: "child-2",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Later from the child" }],
+          timestamp: Date.now(),
+        },
+      }) + "\n",
+    );
+    await client.waitFor(() => watched(client).length === 2);
+    expect(watched(client)[1]).toMatchObject({ append: true });
+    expect(watchedTexts(watched(client)[1].messages)).toEqual([
+      "Later from the child",
+    ]);
+
+    client.send({
+      type: "unsubscribe_subagent",
+      chatId,
+      subagentId: "run-1:0",
+    });
+    const count = watched(client).length;
+    appendFileSync(
+      child,
+      JSON.stringify({
+        type: "message",
+        id: "child-4",
+        parentId: "child-3",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "After unsubscribing" }],
+          timestamp: Date.now(),
+        },
+      }) + "\n",
+    );
+    // One poll cycle passes without anything new arriving.
+    await Bun.sleep(600);
+    expect(watched(client)).toHaveLength(count);
+  });
+
+  test("a background subagent keeps the chat loaded until it ends, and outlives the unload", async () => {
+    const server = await setup({ subagents: true });
+    const { faux } = server;
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("fake_subagent", { action: "background", runId: "bg-1" }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { client, chatId } = await startChat(server);
+    await client.waitFor(
+      () => client.transcript(chatId).subagents[0]?.status === "running",
+    );
+    // The run is over, but unloading would stop hearing from the subagent, so the session stays
+    // loaded.
+    await Bun.sleep(150);
+    const child = childSessionFile(server, chatId, "bg-1");
+    writeFileSync(
+      statusFile(server, chatId, "bg-1"),
+      JSON.stringify({
+        runId: "bg-1",
+        state: "complete",
+        pid: process.pid,
+        steps: [
+          {
+            index: 0,
+            agent: "worker",
+            sessionName: "worker: The night-shift scout",
+            sessionFile: child,
+            status: "complete",
+          },
+        ],
+      }),
+    );
+    await client.waitFor(
+      () => client.transcript(chatId).subagents[0]?.status === "idle",
+    );
+    expect(client.transcript(chatId).subagents[0]).toMatchObject({
+      name: "worker: The night-shift scout",
+    });
+
+    // Once it ends the chat unloads, and a later snapshot still knows the subagent.
+    await Bun.sleep(150);
+    const late = await server.connect();
+    late.send({ type: "subscribe", chatId });
+    await late.waitFor(() => late.transcript(chatId).loaded);
+    expect(late.transcript(chatId).subagents).toEqual([
+      expect.objectContaining({
+        id: "bg-1:0",
+        name: "worker: The night-shift scout",
+        status: "idle",
+      }),
+    ]);
+  });
+
+  test("a failed background subagent reports its error", async () => {
+    const server = await setup({ subagents: true });
+    const { faux } = server;
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("fake_subagent", { action: "background", runId: "bg-2" }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { client, chatId } = await startChat(server);
+    await client.waitFor(
+      () => client.transcript(chatId).subagents[0]?.status === "running",
+    );
+    writeFileSync(
+      statusFile(server, chatId, "bg-2"),
+      JSON.stringify({
+        runId: "bg-2",
+        state: "failed",
+        pid: process.pid,
+        error: "Boom",
+        steps: [
+          {
+            index: 0,
+            agent: "worker",
+            sessionName: "worker: The night-shift scout",
+            sessionFile: childSessionFile(server, chatId, "bg-2"),
+            status: "failed",
+            error: "Boom",
+          },
+        ],
+      }),
+    );
+    await client.waitFor(
+      () => client.transcript(chatId).subagents[0]?.error === "Boom",
+    );
+    expect(client.transcript(chatId).subagents[0]).toMatchObject({
+      status: "idle",
+      error: "Boom",
+    });
+  });
+
+  test("a workflow container is not listed", async () => {
+    const server = await setup({ subagents: true });
+    const { faux } = server;
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("fake_subagent", { action: "workflow", runId: "wf-1" }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { client, chatId } = await startChat(server);
+    await waitForReply(client, chatId, "Done.");
+    expect(client.transcript(chatId).subagents).toEqual([]);
+  });
+
+  test("rewinding before a subagent drops it", async () => {
+    const server = await setup({ subagents: true });
+    const { faux, api } = server;
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("fake_subagent", { action: "background", runId: "bg-3" }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { client, chatId } = await startChat(server);
+    await client.waitFor(
+      () => client.transcript(chatId).subagents[0]?.status === "running",
+    );
+    writeFileSync(
+      statusFile(server, chatId, "bg-3"),
+      JSON.stringify({
+        runId: "bg-3",
+        state: "complete",
+        pid: process.pid,
+        steps: [
+          {
+            index: 0,
+            agent: "worker",
+            sessionName: "worker: The night-shift scout",
+            sessionFile: childSessionFile(server, chatId, "bg-3"),
+            status: "complete",
+          },
+        ],
+      }),
+    );
+    await client.waitFor(
+      () => client.transcript(chatId).subagents[0]?.status === "idle",
+    );
+
+    faux.setResponses([fauxAssistantMessage("Fresh.")]);
+    await api(
+      `/api/chats/${chatId}/rewind`,
+      post({ timestamp: userTimestamp(client.transcript(chatId), "Hi") }),
+    );
+    await waitForReply(client, chatId, "Fresh.");
+    expect(client.transcript(chatId).subagents).toEqual([]);
+  });
+
+  test("another user's subscribe_subagent gets an error", async () => {
+    const server = await setup({ subagents: true });
+    const { faux } = server;
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("fake_subagent", { action: "foreground" }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Done."),
+    ]);
+    const { chatId } = await startChat(server);
+    const bob = await server.otherUser("bob");
+    const bobClient = await bob.connect();
+    bobClient.send({
+      type: "subscribe_subagent",
+      chatId,
+      subagentId: "run-1:0",
+    });
+    await bobClient.waitFor(() =>
+      bobClient.received.some(
+        (msg) => msg.type === "error" && msg.error === "Subagent not found",
+      ),
+    );
   });
 });
 

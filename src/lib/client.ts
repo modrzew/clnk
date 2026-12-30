@@ -50,8 +50,11 @@ export class BackendClient {
   private retries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
-  /** Chat id -> number of active subscribers, re-sent after every reconnect. */
-  private subscriptions = new Map<string, number>();
+  /** Key -> number of active subscribers, re-sent after every reconnect. */
+  private subscriptions = new Map<
+    string,
+    { count: number; subscribe: ClientMessage; unsubscribe: ClientMessage }
+  >();
   private messageListeners = new Set<(msg: ServerMessage) => void>();
   private statusListeners = new Set<(status: ConnectionStatus) => void>();
 
@@ -89,14 +92,40 @@ export class BackendClient {
 
   /** Each (re)subscription is answered with a snapshot of the chat. */
   subscribe(chatId: string) {
-    const count = this.subscriptions.get(chatId) ?? 0;
-    this.subscriptions.set(chatId, count + 1);
-    if (count === 0) this.send({ type: "subscribe", chatId });
+    return this.addSubscription(
+      chatId,
+      { type: "subscribe", chatId },
+      { type: "unsubscribe", chatId },
+    );
+  }
+
+  /** Each (re)subscription is answered with the subagent's transcript. */
+  subscribeSubagent(chatId: string, subagentId: string) {
+    return this.addSubscription(
+      `subagent:${chatId}:${subagentId}`,
+      { type: "subscribe_subagent", chatId, subagentId },
+      { type: "unsubscribe_subagent", chatId, subagentId },
+    );
+  }
+
+  /** Counts subscribers per key, sends the subscribe message for the first, the unsubscribe for the last. */
+  private addSubscription(
+    key: string,
+    subscribe: ClientMessage,
+    unsubscribe: ClientMessage,
+  ) {
+    const entry = this.subscriptions.get(key);
+    if (entry) entry.count++;
+    else {
+      this.subscriptions.set(key, { count: 1, subscribe, unsubscribe });
+      this.send(subscribe);
+    }
     return () => {
-      const remaining = (this.subscriptions.get(chatId) ?? 1) - 1;
-      if (remaining > 0) return void this.subscriptions.set(chatId, remaining);
-      this.subscriptions.delete(chatId);
-      this.send({ type: "unsubscribe", chatId });
+      const current = this.subscriptions.get(key);
+      if (!current) return;
+      if (current.count > 1) return void current.count--;
+      this.subscriptions.delete(key);
+      this.send(unsubscribe);
     };
   }
 
@@ -320,8 +349,8 @@ export class BackendClient {
     this.ws = ws;
     ws.onopen = () => {
       this.retries = 0;
-      for (const chatId of this.subscriptions.keys())
-        this.send({ type: "subscribe", chatId });
+      for (const { subscribe } of this.subscriptions.values())
+        this.send(subscribe);
       this.setStatus("open");
     };
     ws.onmessage = (event) => {
