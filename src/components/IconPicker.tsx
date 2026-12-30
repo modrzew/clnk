@@ -1,5 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { LuSmilePlus } from "react-icons/lu";
 import { cx } from "../lib/cx";
+import { IconButton } from "./Button";
+import { Dialog } from "./Dialog";
 import styles from "./IconPicker.module.css";
 
 /** A curated set of common emojis, each with keywords to search by. */
@@ -326,7 +329,7 @@ interface IconPickerProps {
   onPick: (icon: string | null) => void;
 }
 
-/** Picks a chat or project icon from a curated set of emojis. */
+/** Picks a chat or project icon from a curated set of emojis. "None" is the first option. */
 export function IconPicker({ value, onPick }: IconPickerProps) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
@@ -337,21 +340,6 @@ export function IconPicker({ value, onPick }: IconPickerProps) {
 
   return (
     <div className={styles.picker}>
-      <div className={styles.current}>
-        <button
-          type="button"
-          className={cx(styles.option, value === null && styles.selected)}
-          onClick={() => onPick(null)}
-          aria-pressed={value === null}
-        >
-          None
-        </button>
-        {value && (
-          <span className={styles.preview} aria-label="Current icon">
-            {value}
-          </span>
-        )}
-      </div>
       <input
         type="search"
         className={styles.search}
@@ -362,6 +350,14 @@ export function IconPicker({ value, onPick }: IconPickerProps) {
         aria-label="Search emojis"
       />
       <div className={styles.grid}>
+        <button
+          type="button"
+          className={cx(styles.option, value === null && styles.selected)}
+          onClick={() => onPick(null)}
+          aria-pressed={value === null}
+          aria-label="None"
+          title="None"
+        />
         {matches.map(([emoji, keywords]) => (
           <button
             key={emoji}
@@ -379,6 +375,73 @@ export function IconPicker({ value, onPick }: IconPickerProps) {
           <p className={styles.more}>No emojis match “{query}”.</p>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Touch devices get the modal, desktop a flyout under the button. Same check as the Composer's. */
+const isTouch = () => window.matchMedia("(pointer: coarse)").matches;
+
+interface IconPickerButtonProps {
+  icon: string | null;
+  /** The trigger's accessible name, e.g. "Set chat icon". */
+  label: string;
+  onPick: (icon: string | null) => void;
+}
+
+/**
+ * A header button that opens the icon picker: an inline flyout on desktop, a modal on touch.
+ * Both close on a click outside or on Escape.
+ */
+export function IconPickerButton({
+  icon,
+  label,
+  onPick,
+}: IconPickerButtonProps) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+
+  const pick = (next: string | null) => {
+    setOpen(false);
+    onPick(next);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div className={styles.wrap} ref={wrap}>
+      <IconButton
+        aria-label={label}
+        title={label}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <LuSmilePlus size={16} aria-hidden />
+      </IconButton>
+      {open &&
+        (isTouch() ? (
+          <Dialog open onClose={() => setOpen(false)} label="Choose an icon">
+            <IconPicker value={icon} onPick={pick} />
+          </Dialog>
+        ) : (
+          <div className={styles.flyout}>
+            <IconPicker value={icon} onPick={pick} />
+          </div>
+        ))}
     </div>
   );
 }

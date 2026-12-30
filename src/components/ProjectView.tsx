@@ -9,6 +9,7 @@ import { Artefacts } from "./Artefacts";
 import { Disclosure, IconButton, LinkButton } from "./Button";
 import { ErrorMessage } from "./ErrorMessage";
 import { Header } from "./Header";
+import { IconPickerButton } from "./IconPicker";
 import { NewChatComposer } from "./NewChat";
 import { ProjectDialog } from "./ProjectDialog";
 import styles from "./ProjectView.module.css";
@@ -91,6 +92,16 @@ export function ProjectView({
   return (
     <>
       <Header title={project.name} onMenu={onMenu}>
+        <IconPickerButton
+          icon={project.icon}
+          label="Set project icon"
+          onPick={(icon) => {
+            setError(null);
+            client
+              .updateProject(project.id, { icon })
+              .catch((err: Error) => setError(err.message));
+          }}
+        />
         <IconButton
           aria-label="Edit project"
           title="Edit project"

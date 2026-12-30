@@ -4,21 +4,22 @@
   gap: 10px;
 }
 
-.current {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.wrap {
+  position: relative;
+  display: inline-flex;
 }
 
-.preview {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  font-size: 20px;
+.flyout {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 320px;
+  padding: 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  box-shadow: 0 4px 16px var(--scrim);
 }
 
 .search {

@@ -4,7 +4,6 @@ import {
   LuArchiveRestore,
   LuCalendarClock,
   LuPanelRight,
-  LuSmilePlus,
 } from "react-icons/lu";
 import type {
   ChatSummary,
@@ -24,7 +23,7 @@ import { ContextMeter } from "./ContextMeter";
 import { Dialog } from "./Dialog";
 import { ErrorMessage } from "./ErrorMessage";
 import { Header } from "./Header";
-import { IconPicker } from "./IconPicker";
+import { IconPickerButton } from "./IconPicker";
 import { ModelLabel, ModelSelect } from "./ModelSelect";
 import { Schedules, type SchedulesProps } from "./Schedules";
 import { Spinner } from "./Spinner";
@@ -58,7 +57,6 @@ export function ChatView({
   const transcript = useTranscript(client, chatId);
   const [actionError, setActionError] = useState<string | null>(null);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
-  const [iconOpen, setIconOpen] = useState(false);
   const scheduled = schedules.schedules?.some(
     (schedule) =>
       schedule.target.kind === "chat" &&
@@ -155,13 +153,11 @@ export function ChatView({
           </IconButton>
         )}
         {chat && (
-          <IconButton
-            aria-label="Set chat icon"
-            title="Set chat icon"
-            onClick={() => setIconOpen(true)}
-          >
-            <LuSmilePlus size={16} aria-hidden />
-          </IconButton>
+          <IconPickerButton
+            icon={chat.icon}
+            label="Set chat icon"
+            onPick={(icon) => act(() => client.updateChat(chatId, { icon }))}
+          />
         )}
         {chat && (
           <IconButton
@@ -192,22 +188,6 @@ export function ChatView({
           </IconButton>
         )}
       </Header>
-      <Dialog
-        open={iconOpen}
-        onClose={() => setIconOpen(false)}
-        title="Chat icon"
-        closeButton
-      >
-        {iconOpen && chat && (
-          <IconPicker
-            value={chat.icon}
-            onPick={(icon) => {
-              setIconOpen(false);
-              act(() => client.updateChat(chatId, { icon }));
-            }}
-          />
-        )}
-      </Dialog>
       <Dialog
         open={schedulesOpen}
         onClose={() => setSchedulesOpen(false)}
