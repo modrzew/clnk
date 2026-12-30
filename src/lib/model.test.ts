@@ -8,6 +8,8 @@ interface GlbPart {
   triangles: number[][][];
   /** The file's base colour, as RGBA from 0 to 1, when it has one. */
   color?: [number, number, number, number];
+  /** Where the node placing the part sits, in metres. */
+  translate?: [number, number, number];
 }
 
 /** Packs a JSON chunk and a binary chunk into a GLB, the smallest container glTF allows. */
@@ -77,7 +79,11 @@ function glbOf(parts: GlbPart[]): ArrayBuffer {
       asset: { version: "2.0" },
       scene: 0,
       scenes: [{ nodes: parts.map((_, index) => index) }],
-      nodes: parts.map((part, index) => ({ name: part.name, mesh: index })),
+      nodes: parts.map((part, index) => ({
+        name: part.name,
+        mesh: index,
+        ...(part.translate ? { translation: part.translate } : {}),
+      })),
       meshes,
       materials,
       accessors,
@@ -138,6 +144,30 @@ describe("parseModel", () => {
     const position = part.geometry.getAttribute("position");
     expect([position.getX(0), position.getY(0), position.getZ(0)]).toEqual([
       1, 3, -2,
+    ]);
+  });
+
+  test("places a part where its node puts it, before turning and rescaling", async () => {
+    const [part] = await parseModel(
+      glbOf([
+        {
+          name: "Base",
+          translate: [0, 0.01, 0],
+          triangles: [
+            [
+              [0.001, 0.002, 0.003],
+              [0, 0, 0],
+              [0, 0, 0],
+            ],
+          ],
+        },
+      ]),
+      "assembly.glb",
+    );
+    const position = part.geometry.getAttribute("position");
+    // The 10 mm lift is along the file's Y, so it lands on the viewer's Z, not its Y.
+    expect([position.getX(0), position.getY(0), position.getZ(0)]).toEqual([
+      1, 3, -12,
     ]);
   });
 
