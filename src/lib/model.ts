@@ -1,8 +1,15 @@
-import { Mesh, type BufferGeometry, type Material, type Object3D } from "three";
+import {
+  type BufferGeometry,
+  Group,
+  Mesh,
+  type Material,
+  type Object3D,
+} from "three";
 import {
   GLTFLoader,
   type GLTF,
 } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
 import { parseStl, splitParts } from "./stl";
 
 /** One piece of a model, as the viewer draws it. */
@@ -23,6 +30,7 @@ export async function parseModel(
   name: string,
 ): Promise<ModelPart[]> {
   if (/\.glb$/i.test(name)) return parseGlb(bytes);
+  if (/\.3mf$/i.test(name)) return parse3mf(bytes);
   const geometry = parseStl(bytes);
   const parts = splitParts(geometry);
   // Splitting hands back the whole geometry only when there's a single part.
@@ -45,20 +53,54 @@ async function parseGlb(bytes: ArrayBuffer): Promise<ModelPart[]> {
     throw new Error("This GLB file couldn't be read.");
   }
   const coloured = hasMaterials(gltf);
+  return partsOf(gltf.scene, GLB_TO_MM, (mesh) =>
+    coloured
+      ? Array.isArray(mesh.material)
+        ? (mesh.material[0] ?? null)
+        : mesh.material
+      : null,
+  );
+}
+
+/**
+ * 3MF is a ZIP of XML. The loader reads the file's `unit` and then ignores it, writing coordinates as
+ * they are — and 3MF defaults to millimetres, which is what the viewer draws — so nothing is rescaled.
+ * shortcut: a file declaring another unit comes out the wrong size. Read `unit` and scale if that bites.
+ */
+function parse3mf(bytes: ArrayBuffer): ModelPart[] {
+  let group: Group;
+  try {
+    group = new ThreeMFLoader().parse(bytes);
+  } catch {
+    throw new Error("This 3MF file couldn't be read.");
+  }
+  // The file's own colours are left to the viewer's palette, as its materials aren't the ones the rest of the scene uses.
+  return partsOf(group, 1, () => null);
+}
+
+/**
+ * Flattens a loaded scene into the parts the viewer draws: every Mesh becomes one, named after the node
+ * it hangs from. Each part gets its own copy of the geometry, as one mesh can hang from several nodes
+ * and each node places it differently.
+ */
+function partsOf(
+  root: Object3D,
+  millimetres: number,
+  materialOf: (mesh: Mesh) => Material | null,
+): ModelPart[] {
   const parts: ModelPart[] = [];
-  const turned = new Set<BufferGeometry>();
   const used = new Map<string, number>();
-  gltf.scene.traverse((node) => {
+  root.updateWorldMatrix(true, true);
+  root.traverse((node) => {
     if (!(node instanceof Mesh)) return;
     // instanceof narrows generic classes to `any` members, so cast instead.
     const mesh = node as Mesh;
-    const { geometry } = mesh;
-    // Meshes can share a geometry, and turning it twice would turn it twice as far.
-    if (!turned.has(geometry)) {
-      turned.add(geometry);
-      geometry.rotateX(-Math.PI / 2);
-      geometry.scale(GLB_TO_MM, GLB_TO_MM, GLB_TO_MM);
-    }
+    const geometry = mesh.geometry.clone();
+    // A node's transform is in the file's own space, so it goes on before the turn and the rescale.
+    geometry.applyMatrix4(mesh.matrixWorld);
+    geometry.rotateX(-Math.PI / 2);
+    if (millimetres !== 1)
+      geometry.scale(millimetres, millimetres, millimetres);
     const label = labelOf(mesh);
     const count = (used.get(label) ?? 0) + 1;
     used.set(label, count);
@@ -66,11 +108,7 @@ async function parseGlb(bytes: ArrayBuffer): Promise<ModelPart[]> {
       // Several meshes under one name read as "Bracket", "Bracket 2", …
       name: count > 1 ? `${label} ${count}` : label,
       geometry,
-      material: coloured
-        ? Array.isArray(mesh.material)
-          ? (mesh.material[0] ?? null)
-          : mesh.material
-        : null,
+      material: materialOf(mesh),
     });
   });
   if (parts.length === 0) throw new Error("The file has no triangles to show.");
