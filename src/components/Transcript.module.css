@@ -303,6 +303,9 @@
   color: var(--text-muted);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Cap at 5 lines (1.55 line-height) so long thinking doesn't fill the screen. */
+  max-height: calc(5 * 1.55em);
+  overflow-y: auto;
 }
 
 @media (max-width: 760px) {
