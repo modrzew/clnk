@@ -132,7 +132,9 @@ export function Transcript({
     error !== null ||
     lastAssistant?.stopReason === "error" ||
     lastAssistant?.stopReason === "aborted";
-  const waiting = running && !streaming;
+  // A streaming message with no content yet means the model is still working on the prompt (e.g.
+  // prefilling): nothing of it is on screen, so the indicator stays up until its first block.
+  const waiting = running && (!streaming || streaming.content.length === 0);
   return (
     <div className={styles.transcript} ref={scrollRef} onScroll={onScroll}>
       <div className={styles.inner}>
