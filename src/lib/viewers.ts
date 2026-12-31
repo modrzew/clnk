@@ -3,8 +3,8 @@ import type { ViewMessage } from "../../shared/protocol";
 
 export interface ViewerProps {
   /**
-   * What to show. A viewer stays mounted from one view of its kind to the next, so it can keep, e.g., where
-   * the user looks from.
+   * What to show. A viewer stays mounted from one version of a file to the next, so it can keep, e.g., where
+   * the user looks from. It also stays mounted for a while when another tab is in front of it.
    */
   view: ViewMessage;
   /** Where to fetch the view's file. */

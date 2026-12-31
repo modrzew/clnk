@@ -110,8 +110,8 @@ export interface CompactionMarker {
 }
 
 /**
- * Something Pi shows in the panel next to the chat. The panel has the chat's last one, unless the user
- * opens an earlier one, so showing a changed file again makes a new version of it.
+ * Something Pi shows in the panel next to the chat. The panel has a tab for each file, with the last view of
+ * it unless the user opens an earlier one, so showing a changed file again makes a new version of it.
  */
 export interface ViewMessage {
   role: "view";

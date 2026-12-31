@@ -1,25 +1,57 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  useId,
+  useState,
+} from "react";
 import { cx } from "../lib/cx";
 import { PANEL_WIDTH, setPanelWidth, usePanelWidth } from "../lib/panel";
+import type { PanelTab } from "../lib/tabs";
+import { PanelTabs } from "./PanelTabs";
 import styles from "./SidePanel.module.css";
+
+/**
+ * How many tabs stay mounted: those that were last in front. They keep, e.g., where the user looks from or
+ * scrolled to. The others start over, since each model needs a WebGL context, and browsers only allow a few.
+ */
+const MOUNTED_TABS = 4;
 
 interface SidePanelProps {
   /** It's over the conversation rather than next to it. */
   covers: boolean;
-  /** Shown in the header, which only renders with one. */
-  title?: ReactNode;
-  actions?: ReactNode;
-  children: ReactNode;
+  tabs: PanelTab[];
+  /** Id of the tab in front. Undefined without tabs. */
+  activeId: string | undefined;
+  onSelect: (id: string) => void;
+  onClose: (id: string) => void;
+  /** Renders what's in a tab. */
+  children: (tab: PanelTab) => ReactNode;
 }
 
-/** The panel next to a chat: its width, its resize handle, and an optional header. */
+/** The panel next to a chat: its width, its resize handle, and its tabs. */
 export function SidePanel({
   covers,
-  title,
-  actions,
+  tabs,
+  activeId,
+  onSelect,
+  onClose,
   children,
 }: SidePanelProps) {
   const width = usePanelWidth();
+  const baseId = useId();
+  // Encoded, since file names can have spaces, and ids can't.
+  const tabDomId = (id: string) => `${baseId}-tab-${encodeURIComponent(id)}`;
+  const contentDomId = (id: string) => `${baseId}-${encodeURIComponent(id)}`;
+  /** Ids of the mounted tabs, the one in front first. */
+  const [mounted, setMounted] = useState<string[]>([]);
+  if (activeId !== undefined && mounted[0] !== activeId)
+    setMounted(
+      [activeId, ...mounted.filter((id) => id !== activeId)].slice(
+        0,
+        MOUNTED_TABS,
+      ),
+    );
   return (
     <aside
       className={cx(styles.panel, covers && styles.covers)}
@@ -27,13 +59,38 @@ export function SidePanel({
       aria-label="Side panel"
     >
       {!covers && <ResizeHandle width={width} />}
-      {title && (
-        <div className={styles.header}>
-          <h2 className={styles.title}>{title}</h2>
-          {actions}
-        </div>
+      {tabs.length > 0 ? (
+        <>
+          <PanelTabs
+            tabs={tabs}
+            activeId={activeId}
+            tabDomId={tabDomId}
+            contentDomId={contentDomId}
+            onSelect={onSelect}
+            onClose={onClose}
+          />
+          <div className={styles.contents}>
+            {tabs
+              .filter(({ id }) => mounted.includes(id))
+              .map((tab) => (
+                <div
+                  key={tab.id}
+                  role="tabpanel"
+                  id={contentDomId(tab.id)}
+                  aria-labelledby={tabDomId(tab.id)}
+                  className={cx(
+                    styles.content,
+                    tab.id !== activeId && styles.behind,
+                  )}
+                >
+                  {children(tab)}
+                </div>
+              ))}
+          </div>
+        </>
+      ) : (
+        <div className={styles.note}>Nothing to show yet.</div>
       )}
-      {children}
     </aside>
   );
 }
