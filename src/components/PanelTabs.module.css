@@ -1,0 +1,81 @@
+.tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+/* Short names are never cut off, to fit more tabs. The row scrolls instead. */
+.tab {
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 170px;
+  border-radius: 8px;
+  color: var(--text-muted);
+}
+
+.tab:hover,
+.tab.active {
+  color: var(--text);
+}
+
+.tab.active {
+  background: var(--bg-hover);
+}
+
+.select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0 5px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  font-size: 13px;
+  text-align: left;
+}
+
+.select svg {
+  flex-shrink: 0;
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.close {
+  flex-shrink: 0;
+  display: flex;
+  margin: 0 4px;
+  padding: 3px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+}
+
+.close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+/* As tall as the panel's other buttons on touch screens. */
+@media (pointer: coarse) {
+  .select {
+    min-height: 44px;
+  }
+
+  .close {
+    margin: 0;
+    padding: 15px 10px;
+  }
+}

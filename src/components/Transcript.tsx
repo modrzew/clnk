@@ -27,6 +27,7 @@ import type {
   ThinkingContent,
   ToolResultMessage,
   UserMessage,
+  ViewMessage,
 } from "../../shared/protocol";
 import type { TranscriptState } from "../../shared/transcript";
 import { copyText } from "../lib/clipboard";
@@ -61,7 +62,7 @@ interface TranscriptProps {
   /** Id of the view in the side panel, if it's open. */
   shownView: string | undefined;
   /** Opens a view in the side panel. */
-  onOpenView: (id: string) => void;
+  onOpenView: (view: ViewMessage) => void;
 }
 
 /** Distance from the bottom within which new content keeps the view scrolled to the end. */
@@ -201,7 +202,7 @@ interface MessageViewProps {
   onRewind?: Rewind;
   /** It's the view in the panel. */
   shown: boolean;
-  onOpenView: (id: string) => void;
+  onOpenView: (view: ViewMessage) => void;
 }
 
 const MessageView = memo(function MessageView({
@@ -253,7 +254,7 @@ const MessageView = memo(function MessageView({
           className={cx(styles.view, shown && styles.shown)}
           aria-current={shown}
           title="Open in the side panel"
-          onClick={() => onOpenView(message.id)}
+          onClick={() => onOpenView(message)}
         >
           <LuPanelRight size={16} aria-hidden />
           <span className={styles.viewTitle}>{message.title}</span>

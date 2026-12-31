@@ -4,57 +4,39 @@ import type { ViewMessage } from "../../shared/protocol";
 import { VIEWERS } from "../lib/viewers";
 import { LinkButton } from "./Button";
 import { ErrorMessage } from "./ErrorMessage";
-import { SidePanel } from "./SidePanel";
 import { Spinner } from "./Spinner";
 import styles from "./ViewPanel.module.css";
 
 interface ViewPanelProps {
-  /** What's in the panel. Undefined while Pi hasn't shown anything. */
-  view: ViewMessage | undefined;
+  view: ViewMessage;
   /** Where to fetch the view's file. */
-  fileUrl: string | undefined;
-  /** It's over the conversation rather than next to it. */
-  covers: boolean;
-  /** Set when the view isn't the last one. */
+  fileUrl: string;
+  /** Set when the view isn't the last one of its file. */
   onShowLatest?: () => void;
 }
 
-/** The panel next to a chat, with what Pi shows there. */
-export function ViewPanel({
-  view,
-  fileUrl,
-  covers,
-  onShowLatest,
-}: ViewPanelProps) {
-  const show = view && fileUrl;
+/** A tab of the side panel with something Pi shows there. */
+export function ViewPanel({ view, fileUrl, onShowLatest }: ViewPanelProps) {
   return (
-    <SidePanel
-      covers={covers}
-      title={show ? view.title : undefined}
-      actions={
-        show && onShowLatest ? (
+    <div className={styles.view}>
+      {onShowLatest && (
+        <div className={styles.earlier}>
+          <span>This is an earlier version.</span>
           <LinkButton onClick={onShowLatest}>Show latest</LinkButton>
-        ) : undefined
-      }
-    >
-      {show ? (
-        <div className={styles.view}>
-          <ViewerBoundary view={view} fileUrl={fileUrl}>
-            <Suspense
-              fallback={
-                <div className={styles.note}>
-                  <Spinner />
-                </div>
-              }
-            >
-              <Viewer view={view} fileUrl={fileUrl} />
-            </Suspense>
-          </ViewerBoundary>
         </div>
-      ) : (
-        <div className={styles.note}>Nothing to show yet.</div>
       )}
-    </SidePanel>
+      <ViewerBoundary view={view} fileUrl={fileUrl}>
+        <Suspense
+          fallback={
+            <div className={styles.note}>
+              <Spinner />
+            </div>
+          }
+        >
+          <Viewer view={view} fileUrl={fileUrl} />
+        </Suspense>
+      </ViewerBoundary>
+    </div>
   );
 }
 

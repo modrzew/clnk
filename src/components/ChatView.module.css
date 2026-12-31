@@ -54,7 +54,7 @@
   display: flex;
 }
 
-/* There's something behind the button: schedules coming up, or a view in the closed panel. */
+/* There's something behind the button: schedules coming up, or something in the closed panel. */
 .dot {
   position: absolute;
   top: -2px;
