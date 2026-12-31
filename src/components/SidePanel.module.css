@@ -1,0 +1,54 @@
+.panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+
+/* Over the conversation, but not over the header, which has the button that closes it. */
+.panel.covers {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-left: none;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* Wider than the line it's on, to be easy to grab. */
+.handle {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  z-index: 1;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.handle:hover,
+.handle:active,
+.handle:focus-visible {
+  outline: none;
+  background: linear-gradient(var(--accent), var(--accent)) center / 2px 100%
+    no-repeat;
+}

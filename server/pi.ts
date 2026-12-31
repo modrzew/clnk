@@ -33,6 +33,7 @@ import type {
 import { ATTACHMENTS_DIR, toUserMessage } from "./attachments";
 import { type Sandbox, TMP_DIR, UNSANDBOXED_TOOLS } from "./sandbox";
 import type { PiScheduleInput } from "./schedules";
+import { subagentExtension, type Subagent } from "./subagents";
 import {
   VIEW_KINDS,
   type ViewData,
@@ -154,6 +155,8 @@ export interface ChatSessionOptions {
   schedules: ScheduleTools;
   /** Prepares what Pi shows in the panel next to the chat. Throws errors worded for Pi. */
   saveView: SaveView;
+  /** Called when a subagent of the chat starts or changes, so clients can follow it. */
+  onSubagent: (subagent: Subagent) => void;
 }
 
 type SaveView = (
@@ -247,6 +250,7 @@ export async function openChatSession(
       ...(options.project ? [projectExtension(options.project)] : []),
       scheduleExtension(options.schedules),
       viewExtension(host.viewKinds, options.saveView),
+      subagentExtension(options.onSubagent),
     ],
     appendSystemPrompt: [chatInstructions(options.cwd, host.sandbox !== null)],
   });
@@ -628,16 +632,14 @@ function chatInstructions(cwd: string, sandboxed: boolean): string {
   ].join("\n");
 }
 
-/** Reads the active branch of a transcript without starting a Pi session. */
-export function readTranscript(
+/** The entries of a transcript's active branch, oldest first, without starting a Pi session. Empty when the file is missing. */
+export function readBranch(
   sessionFile: string,
   sessionDir: string,
   cwd: string,
-): ChatMessage[] {
+): SessionEntry[] {
   if (!existsSync(sessionFile)) return [];
-  return transcriptFromEntries(
-    SessionManager.open(sessionFile, sessionDir, cwd).getBranch(),
-  );
+  return SessionManager.open(sessionFile, sessionDir, cwd).getBranch();
 }
 
 export function transcriptFromEntries(entries: SessionEntry[]): ChatMessage[] {

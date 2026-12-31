@@ -27,6 +27,8 @@ import { IconPickerButton } from "./IconPicker";
 import { ModelLabel, ModelSelect } from "./ModelSelect";
 import { Schedules, type SchedulesProps } from "./Schedules";
 import { Spinner } from "./Spinner";
+import { SubagentPanel } from "./SubagentPanel";
+import { Subagents } from "./Subagents";
 import { Transcript } from "./Transcript";
 import { ViewPanel } from "./ViewPanel";
 
@@ -79,13 +81,21 @@ export function ChatView({
     (pickedView?.latestId === latestView?.id &&
       views.find(({ id }) => id === pickedView?.id)) ||
     latestView;
+  /** The subagent shown in the side panel, if the user opened one. */
+  const [openedSubagentId, setOpenedSubagentId] = useState<string | null>(null);
+  const subagent = transcript.subagents.find(
+    (candidate) => candidate.id === openedSubagentId,
+  );
   const openView = useCallback(
     (id: string) => {
       setPickedView({ id, latestId: latestView?.id });
+      setOpenedSubagentId(null);
       setPanelOpen(true);
     },
     [latestView?.id, setPanelOpen],
   );
+  // The panel is open for a view or for a subagent; opening a subagent doesn't touch the remembered state.
+  const panelOpen = panel.open || subagent !== undefined;
   const chatRef = useRef<HTMLDivElement>(null);
   const running = chat?.status === "running";
   const archived = chat?.archived ?? false;
@@ -177,13 +187,18 @@ export function ChatView({
             aria-label={
               latestView ? `Side panel: ${latestView.title}` : "Side panel"
             }
-            aria-expanded={panel.open}
-            title={panel.open ? "Hide side panel" : "Show side panel"}
-            onClick={() => setPanelOpen(!panel.open)}
+            aria-expanded={panelOpen}
+            title={panelOpen ? "Hide side panel" : "Show side panel"}
+            onClick={() => {
+              if (panelOpen) {
+                setOpenedSubagentId(null);
+                setPanelOpen(false);
+              } else setPanelOpen(true);
+            }}
           >
             <span className={styles.icon}>
               <LuPanelRight size={16} aria-hidden />
-              {latestView && !panel.open && <span className={styles.dot} />}
+              {latestView && !panelOpen && <span className={styles.dot} />}
             </span>
           </IconButton>
         )}
@@ -201,7 +216,7 @@ export function ChatView({
         </div>
       </Dialog>
       <div className={styles.body}>
-        <div className={styles.conversation} inert={panel.open && panel.covers}>
+        <div className={styles.conversation} inert={panelOpen && panel.covers}>
           <ChatBackground>
             {transcript.loaded ? (
               <Transcript
@@ -212,7 +227,7 @@ export function ChatView({
                 onRewind={
                   running || archived || projectArchived ? undefined : rewind
                 }
-                shownView={panel.open ? view?.id : undefined}
+                shownView={panelOpen && !subagent ? view?.id : undefined}
                 onOpenView={openView}
               />
             ) : (
@@ -226,6 +241,11 @@ export function ChatView({
             {actionError && (
               <ErrorMessage variant="banner">{actionError}</ErrorMessage>
             )}
+            <Subagents
+              subagents={transcript.subagents}
+              shownId={subagent?.id}
+              onOpen={setOpenedSubagentId}
+            />
             {projectArchived ? (
               <div className={styles.archivedNotice}>
                 This chat's project is archived.{" "}
@@ -272,16 +292,28 @@ export function ChatView({
             )}
           </ChatBackground>
         </div>
-        {panel.open && (
-          <ViewPanel
-            view={view}
-            fileUrl={view && client.viewUrl(chatId, view)}
-            covers={panel.covers}
-            onShowLatest={
-              view === latestView ? undefined : () => setPickedView(null)
-            }
-          />
-        )}
+        {panelOpen &&
+          (subagent ? (
+            <SubagentPanel
+              key={subagent.id}
+              client={client}
+              chatId={chatId}
+              subagent={subagent}
+              covers={panel.covers}
+              imageUrl={imageUrl}
+              attachmentUrl={attachmentUrl}
+              onClose={() => setOpenedSubagentId(null)}
+            />
+          ) : (
+            <ViewPanel
+              view={view}
+              fileUrl={view && client.viewUrl(chatId, view)}
+              covers={panel.covers}
+              onShowLatest={
+                view === latestView ? undefined : () => setPickedView(null)
+              }
+            />
+          ))}
       </div>
     </div>
   );

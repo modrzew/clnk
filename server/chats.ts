@@ -41,7 +41,7 @@ import {
   openChatSession,
   type PiHost,
   type ProjectHooks,
-  readTranscript,
+  readBranch,
   retriedReply,
   type ScheduleTools,
   toChatMessage,
@@ -49,6 +49,12 @@ import {
   viewFromEntry,
 } from "./pi";
 import type { ProjectService } from "./projects";
+import {
+  subagentSummaries,
+  subagentsFromEntries,
+  type Subagent,
+} from "./subagents";
+import { watchTranscript } from "./watch";
 import { streamMessage, toolOutputMessage } from "./stream";
 import { saveView, viewPath } from "./views";
 
@@ -84,6 +90,8 @@ interface Runtime {
   finishPending: boolean;
   /** Messages waiting for Pi to read them, as Pi got them. */
   queued: string[];
+  /** The chat's subagents, live ones and saved ones alike, oldest first. */
+  subagents: Map<string, Subagent>;
   unsubscribe: () => void;
   idleTimer?: ReturnType<typeof setTimeout>;
 }
@@ -290,14 +298,54 @@ export class ChatService {
     if (!chat) return null;
     const runtime = this.runtimes.get(chatId);
     if (runtime) return this.snapshotOf(chat, runtime.transcript);
-    const messages = chat.sessionFile
-      ? readTranscript(
+    const entries = chat.sessionFile
+      ? readBranch(
           join(this.options.dataDir, chat.sessionFile),
           this.sessionDir(chat.userId),
           this.workspaceDir(chat),
         )
       : [];
-    return this.snapshotOf(chat, { ...emptyTranscript, messages });
+    return this.snapshotOf(chat, {
+      ...emptyTranscript,
+      messages: transcriptFromEntries(entries),
+      subagents: subagentSummaries(subagentsFromEntries(entries)),
+    });
+  }
+
+  /**
+   * Streams a subagent's transcript to `send` until the returned function is called. Null when the
+   * user has no such chat, or the chat has no such subagent.
+   */
+  watchSubagent(
+    userId: string,
+    chatId: string,
+    subagentId: string,
+    send: (message: ServerMessage) => void,
+  ): (() => void) | null {
+    const chat = this.options.db.getChat(userId, chatId);
+    if (!chat) return null;
+    const runtime = this.runtimes.get(chatId);
+    const subagent = runtime
+      ? runtime.subagents.get(subagentId)
+      : chat.sessionFile
+        ? subagentsFromEntries(
+            readBranch(
+              join(this.options.dataDir, chat.sessionFile),
+              this.sessionDir(chat.userId),
+              this.workspaceDir(chat),
+            ),
+          ).find((saved) => saved.id === subagentId)
+        : undefined;
+    if (!subagent) return null;
+    return watchTranscript(subagent.sessionFile, (messages, append) =>
+      send({
+        type: "subagent_transcript",
+        chatId,
+        subagentId,
+        messages,
+        append,
+      }),
+    );
   }
 
   /** Path of a file attached to one of the chat's messages, to download. */
@@ -481,15 +529,24 @@ export class ChatService {
     )
       this.options.db.setTitle(chat.id, titleFor(text, original.attachments));
 
-    const messages = transcriptFromEntries(
-      runtime.session.sessionManager.getBranch(),
+    const entries = runtime.session.sessionManager.getBranch();
+    const messages = transcriptFromEntries(entries);
+    // The new branch's subagents, plus the ones still running: cutting doesn't stop them.
+    const running = [...runtime.subagents.values()].filter(
+      (subagent) => subagent.status === "running",
     );
+    runtime.subagents.clear();
+    for (const subagent of subagentsFromEntries(entries))
+      runtime.subagents.set(subagent.id, subagent);
+    for (const subagent of running)
+      runtime.subagents.set(subagent.id, subagent);
     this.emit(
       chat.id,
       runtime,
       this.snapshotOf(this.options.db.getChatById(chat.id) ?? chat, {
         ...emptyTranscript,
         messages,
+        subagents: subagentSummaries(runtime.subagents.values()),
       }),
     );
     this.refreshContext(chat.id, runtime);
@@ -553,6 +610,13 @@ export class ChatService {
 
     const artefacts =
       chat.projectId && this.options.projects.artefactsOf(chat.projectId);
+    // Events can arrive while the session is still opening, so the map exists before it does.
+    const subagents = new Map<string, Subagent>();
+    const onSubagent = (subagent: Subagent) => {
+      subagents.set(subagent.id, subagent);
+      const runtime = this.runtimes.get(chat.id);
+      if (runtime) this.subagentChanged(chat.id, runtime);
+    };
     const session = await openChatSession(this.options.pi, {
       chatId: chat.id,
       cwd,
@@ -565,6 +629,7 @@ export class ChatService {
         ? this.projectHooks(chat.projectId, cwd)
         : undefined,
       schedules: this.options.scheduleTools(chat.id),
+      onSubagent,
       saveView: (kind, spec, request) =>
         saveView(kind, spec, request, {
           cwd,
@@ -578,16 +643,24 @@ export class ChatService {
         this.options.db.setSessionFile(chat.id, sessionFile);
     }
 
+    // Saved subagents join the ones live already, without pushing the live ones out.
+    for (const saved of subagentsFromEntries(
+      session.sessionManager.getBranch(),
+    ))
+      if (!subagents.has(saved.id)) subagents.set(saved.id, saved);
+
     const runtime: Runtime = {
       session,
       transcript: {
         ...emptyTranscript,
         loaded: true,
         messages: transcriptFromEntries(session.sessionManager.getBranch()),
+        subagents: subagentSummaries(subagents.values()),
       },
       agentActive: false,
       finishPending: false,
       queued: [],
+      subagents,
       unsubscribe: () => {},
     };
     runtime.unsubscribe = session.subscribe((event) =>
@@ -734,6 +807,16 @@ export class ChatService {
     }
   }
 
+  /** Publishes the chat's subagents when clients don't have them yet, and re-checks idle unloading. */
+  private subagentChanged(chatId: string, runtime: Runtime) {
+    const subagents = subagentSummaries(runtime.subagents.values());
+    if (
+      JSON.stringify(subagents) !== JSON.stringify(runtime.transcript.subagents)
+    )
+      this.emit(chatId, runtime, { type: "subagents", chatId, subagents });
+    this.refreshStatus(chatId);
+  }
+
   /** Updates the runtime's copy of the transcript exactly as subscribed clients will, then publishes. */
   private emit(chatId: string, runtime: Runtime, message: ServerMessage) {
     runtime.transcript = applyServerMessage(runtime.transcript, message);
@@ -796,6 +879,14 @@ export class ChatService {
       runtime.finishPending = false;
       this.publishFinished(chatId, runtime);
     }
+    // Unloading stops hearing from subagents: foreground ones end, and background ones carry on
+    // but go quiet, so a running one keeps the chat loaded.
+    if (
+      [...runtime.subagents.values()].some(
+        (subagent) => subagent.status === "running",
+      )
+    )
+      return;
     runtime.idleTimer = setTimeout(
       () => void this.unload(chatId),
       this.idleTimeoutMs,
@@ -873,6 +964,7 @@ export class ChatService {
       queued: transcript.queued,
       activity: transcript.activity,
       retry: transcript.retry,
+      subagents: transcript.subagents,
     };
   }
 
